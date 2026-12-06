@@ -104,7 +104,7 @@ function isTagKey(key: string): key is keyof Tags {
   return Object.hasOwn(TAG_FLAGS, key);
 }
 
-const TAG_KEYS = Object.keys(TAG_FLAGS).filter(isTagKey);
+export const TAG_KEYS = Object.keys(TAG_FLAGS).filter(isTagKey);
 
 export function trackId(rawRelativePath: string): string {
   return createHash("sha256").update(rawRelativePath.replaceAll("\\", "/")).digest("hex").slice(0, 12);
