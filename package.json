@@ -32,5 +32,8 @@
     "oxlint-tsgolint": "7.0.2004",
     "typescript": "7.0.2",
     "vitest": "5.0.3"
+  },
+  "patchedDependencies": {
+    "node-taglib-sharp@6.0.3": "patches/node-taglib-sharp@6.0.3.patch"
   }
 }

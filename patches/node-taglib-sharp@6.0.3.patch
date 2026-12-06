@@ -1,0 +1,93 @@
+diff --git a/dist/ogg/oggPage.js b/dist/ogg/oggPage.js
+index bb1956b55436e8fb4f32f122d34a89bdbe67cdf7..9ce78de1d5476d398592d2942ab66dcfbfe61695 100644
+--- a/dist/ogg/oggPage.js	
++++ b/dist/ogg/oggPage.js
+@@ -72,13 +72,8 @@ class OggPage {
+         utils_1.Guards.truthy(shiftTable, "shiftTable");
+         utils_1.Guards.safeUint(position, "position");
+         // Check to see if there are any changes to be made
+-        // if (Array.from(shiftTable.values()).every((e) => e === 0)) {
+-        //     return;
+-        // }
+-        for (const value of shiftTable.values()) {
+-            if (value !== 0) {
+-                return;
+-            }
++        if (Array.from(shiftTable.values()).every((e) => e === 0)) {
++            return;
+         }
+         while (position < file.length - oggPageHeader_1.OggPageHeader.MINIMUM_SIZE) {
+             const header = oggPageHeader_1.OggPageHeader.fromFile(file, position);
+diff --git a/dist/ogg/oggPageHeader.d.ts b/dist/ogg/oggPageHeader.d.ts
+index cf22e6121830b7e7587d0027f203688cc33eda29..4a55f2646ac17ec83114878944c9c220e0d40a2c 100644
+--- a/dist/ogg/oggPageHeader.d.ts	
++++ b/dist/ogg/oggPageHeader.d.ts
+@@ -72,6 +72,11 @@ export declare class OggPageHeader {
+      * packet is complete and not continued on the next page.
+      */
+     get lastPacketComplete(): boolean;
++    /**
++     * Sets whether the final packet is complete on the page described by the current instance.
++     * @internal
++     */
++    set lastPacketComplete(value: boolean);
+     /**
+      * Gets the sizes for the packets in the page described by the current instance.
+      */
+diff --git a/dist/ogg/oggPageHeader.js b/dist/ogg/oggPageHeader.js
+index e7a231612a29681e5c87359fa5d3bef48a69d2c5..df48c11807d012b8f5db6e3f425acfa22543495c 100644
+--- a/dist/ogg/oggPageHeader.js	
++++ b/dist/ogg/oggPageHeader.js
+@@ -146,6 +146,11 @@ class OggPageHeader {
+      * packet is complete and not continued on the next page.
+      */
+     get lastPacketComplete() { return this._lastPacketComplete; }
++    /**
++     * Sets whether the final packet is complete on the page described by the current instance.
++     * @internal
++     */
++    set lastPacketComplete(value) { this._lastPacketComplete = value; }
+     /**
+      * Gets the sizes for the packets in the page described by the current instance.
+      */
+@@ -181,7 +186,9 @@ class OggPageHeader {
+             const quot = Math.floor(ps / 255);
+             const rem = ps % 255;
+             accum.push(byteVector_1.ByteVector.fromSize(quot, 0xFF));
+-            if (i < this._packetSizes.length - 1 || rem !== 0) {
++            // A complete packet always ends with a lacing value below 255, so one whose size is
++            // a multiple of 255 needs a trailing 0. Only a packet continued on the next page has none.
++            if (i < this._packetSizes.length - 1 || rem !== 0 || this._lastPacketComplete) {
+                 accum.push(rem);
+             }
+             return accum;
+diff --git a/dist/ogg/oggPaginator.js b/dist/ogg/oggPaginator.js
+index 51a95600349deda167683fcfbe9854d4c45a3059..0580cc2fc2188ff119546b756cc3cc257154bff9 100644
+--- a/dist/ogg/oggPaginator.js	
++++ b/dist/ogg/oggPaginator.js
+@@ -89,6 +89,7 @@ class OggPaginator {
+             }
+             if (lacingBytesUsed === lacingPerPage) {
+                 const header = oggPageHeader_1.OggPageHeader.fromPageHeader(firstHeader, index, firstPacketContinued ? oggPageHeader_1.OggPageFlags.FirstPacketContinued : oggPageHeader_1.OggPageFlags.None);
++                header.lastPacketComplete = wholePacket;
+                 pages.push(oggPage_1.default.fromPackets(header, pagePackets));
+                 pagePackets = [];
+                 lacingBytesUsed = 0;
+@@ -99,6 +100,7 @@ class OggPaginator {
+         }
+         if (pagePackets.length > 0) {
+             const header = oggPageHeader_1.OggPageHeader.fromInfo(firstHeader.streamSerialNumber, index, firstPacketContinued ? oggPageHeader_1.OggPageFlags.FirstPacketContinued : oggPageHeader_1.OggPageFlags.None);
++            header.lastPacketComplete = true;
+             pages.push(oggPage_1.default.fromPackets(header, pagePackets));
+             index++;
+             count--;
+@@ -116,8 +118,7 @@ class OggPaginator {
+         this._codec.writeCommentPacket(this._packets, comment);
+     }
+     static getLacingValueLength(packets, index) {
+-        const size = packets[index].length;
+-        return Math.floor(size / 0xff) + ((index + 1 < packets.length || size % 0xff > 0) ? 1 : 0);
++        return Math.floor(packets[index].length / 0xff) + 1;
+     }
+ }
+ exports.default = OggPaginator;
