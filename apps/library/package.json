@@ -1,0 +1,13 @@
+{
+  "name": "@spectra-peel/library",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@derhuerst/ffprobe-static": "5.3.0",
+    "@spectra-peel/engine": "workspace:*",
+    "ffmpeg-static": "5.3.0"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.5"
+  }
+}
