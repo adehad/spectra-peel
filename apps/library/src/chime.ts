@@ -14,7 +14,7 @@ export const TAIL_MARGIN_SEC = 0.3;
 export const TAIL_MIN_OVERLAP = 0.5;
 const EPSILON = 1e-9;
 const FRAME = 512;
-const BANDS = 32;
+export const BANDS = 32;
 
 const fft = new MixedFFT(FRAME);
 const hann = Float64Array.from({ length: FRAME }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FRAME));
