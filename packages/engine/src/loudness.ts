@@ -61,8 +61,11 @@ const mean = (zs: number[]) => zs.reduce((a, b) => a + b, 0) / zs.length;
 const OVERSAMPLE = 4;
 const TAPS_PER_PHASE = 12;
 
-/** 4x polyphase interpolator taps: a Kaiser-windowed sinc, 48 taps, cut off at the original Nyquist. */
-function interpolatorTaps(): Float32Array[] {
+/**
+ * 4x polyphase interpolator taps: a Kaiser-windowed sinc, 48 taps, cut off at the original Nyquist. Phase `p`
+ * holds taps `p * TAPS_PER_PHASE` up to the next phase.
+ */
+function interpolatorTaps(): Float32Array {
   const n = OVERSAMPLE * TAPS_PER_PHASE;
   const beta = 8;
   const taps = Array.from({ length: n }, (_, i) => {
@@ -71,9 +74,10 @@ function interpolatorTaps(): Float32Array[] {
     const r = (2 * i) / (n - 1) - 1;
     return sinc * (besselI0(beta * Math.sqrt(1 - r * r)) / besselI0(beta));
   });
-  return Array.from({ length: OVERSAMPLE }, (_, p) =>
-    Float32Array.from({ length: TAPS_PER_PHASE }, (_unused, k) => taps[k * OVERSAMPLE + p] ?? 0),
-  );
+  return Float32Array.from({ length: n }, (_, j) => {
+    const p = Math.floor(j / TAPS_PER_PHASE);
+    return taps[(j % TAPS_PER_PHASE) * OVERSAMPLE + p] ?? 0;
+  });
 }
 
 export interface LoudnessResult {
@@ -83,24 +87,70 @@ export interface LoudnessResult {
   truePeak: number;
 }
 
+/** The 4x-oversampled peak across channels. `reset` restarts the maximum but keeps each channel's history. */
+export class TruePeakDetector {
+  private readonly taps = interpolatorTaps();
+  private readonly history: Float32Array[];
+  private readonly historyAt: Int32Array;
+  private max = 0;
+
+  constructor(channels: number) {
+    // Each sample is written twice, TAPS_PER_PHASE apart, so the last taps are always contiguous.
+    this.history = Array.from({ length: channels }, () => new Float32Array(2 * TAPS_PER_PHASE));
+    this.historyAt = new Int32Array(channels);
+  }
+
+  /** Linear peak since construction or the last `reset`. */
+  peak(): number {
+    return this.max;
+  }
+
+  reset(): void {
+    this.max = 0;
+  }
+
+  push(planes: readonly Float32Array[]): void {
+    const n = planes[0]?.length ?? 0;
+    for (let i = 0; i < n; i++) {
+      for (let c = 0; c < this.history.length; c++) this.sample(c, planes[c]?.[i] ?? 0);
+    }
+  }
+
+  sample(channel: number, x: number): void {
+    const h = this.history[channel];
+    if (!h) return;
+    const p = (this.historyAt[channel]! + 1) % TAPS_PER_PHASE;
+    this.historyAt[channel] = p;
+    h[p] = x;
+    h[p + TAPS_PER_PHASE] = x;
+    const newest = p + TAPS_PER_PHASE;
+    const taps = this.taps;
+    for (let phase = 0; phase < taps.length; phase += TAPS_PER_PHASE) {
+      let y = 0;
+      for (let k = 0; k < TAPS_PER_PHASE; k++) y += h[newest - k]! * taps[phase + k]!;
+      const a = Math.abs(y);
+      if (a > this.max) this.max = a;
+    }
+    const a = Math.abs(x);
+    if (a > this.max) this.max = a;
+  }
+}
+
 export class LoudnessMeter {
   private readonly filters: [Biquad, Biquad][];
   private readonly step: number;
-  private readonly phases = interpolatorTaps();
-  private readonly history: Float32Array[];
-  private readonly historyAt: Int32Array;
+  private readonly truePeak: TruePeakDetector;
+  /** The highest true peak before the last `resetPeak`. */
+  private peakBeforeReset = 0;
   /** Energy of each 100 ms step, summed over channels. */
   private readonly steps: number[] = [];
   private stepEnergy = 0;
   private stepFill = 0;
-  private peak = 0;
 
   constructor(sampleRate: number, channels: number) {
     this.filters = Array.from({ length: channels }, () => kWeighting(sampleRate));
     this.step = Math.round(sampleRate / 10);
-    // Each sample is written twice, TAPS_PER_PHASE apart, so the last taps are always contiguous.
-    this.history = Array.from({ length: channels }, () => new Float32Array(2 * TAPS_PER_PHASE));
-    this.historyAt = new Int32Array(channels);
+    this.truePeak = new TruePeakDetector(channels);
   }
 
   push(planes: readonly Float32Array[]): void {
@@ -111,7 +161,7 @@ export class LoudnessMeter {
         const x = planes[c]?.[i] ?? 0;
         const y = highPass.run(shelf.run(x));
         energy += y * y;
-        this.truePeakSample(c, x);
+        this.truePeak.sample(c, x);
       }
       this.stepEnergy += energy;
       if (++this.stepFill === this.step) {
@@ -120,6 +170,17 @@ export class LoudnessMeter {
         this.stepFill = 0;
       }
     }
+  }
+
+  /** Linear true peak since construction or the last `resetPeak`. */
+  peakSinceReset(): number {
+    return this.truePeak.peak();
+  }
+
+  /** Restarts `peakSinceReset`; `result` still reports the peak over everything pushed. */
+  resetPeak(): void {
+    this.peakBeforeReset = Math.max(this.peakBeforeReset, this.truePeak.peak());
+    this.truePeak.reset();
   }
 
   result(): LoudnessResult {
@@ -136,25 +197,8 @@ export class LoudnessMeter {
       const gated = absolute.filter((z) => lufs(z) > relative);
       if (gated.length > 0) integrated = lufs(mean(gated));
     }
-    return { integrated, truePeak: this.peak > 0 ? 20 * Math.log10(this.peak) : -Infinity };
-  }
-
-  private truePeakSample(channel: number, x: number): void {
-    const h = this.history[channel];
-    if (!h) return;
-    const p = ((this.historyAt[channel] ?? 0) + 1) % TAPS_PER_PHASE;
-    this.historyAt[channel] = p;
-    h[p] = x;
-    h[p + TAPS_PER_PHASE] = x;
-    const newest = p + TAPS_PER_PHASE;
-    for (const taps of this.phases) {
-      let y = 0;
-      for (let k = 0; k < TAPS_PER_PHASE; k++) y += (h[newest - k] ?? 0) * (taps[k] ?? 0);
-      const a = Math.abs(y);
-      if (a > this.peak) this.peak = a;
-    }
-    const a = Math.abs(x);
-    if (a > this.peak) this.peak = a;
+    const peak = Math.max(this.peakBeforeReset, this.truePeak.peak());
+    return { integrated, truePeak: peak > 0 ? 20 * Math.log10(peak) : -Infinity };
   }
 }
 

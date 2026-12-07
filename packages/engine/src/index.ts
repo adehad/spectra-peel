@@ -46,7 +46,7 @@ export {
 export { crossfadeWeight, layerExtent, paddedRange, type SampleRange } from "./ranges";
 export { Sha256 } from "./sha256";
 export { AUDIOSEP, DEMUCS, SeparationStream, type SeparationModel, type SeparationState } from "./separate";
-export { LoudnessMeter, normalizationGain, type LoudnessResult } from "./loudness";
+export { LoudnessMeter, TruePeakDetector, normalizationGain, type LoudnessResult } from "./loudness";
 export { Fbank } from "./fbank";
 export {
   DIARIZATION,

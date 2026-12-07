@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasFfmpeg } from "./testing/ffmpeg";
-import { LoudnessMeter, kWeighting, normalizationGain } from "./loudness";
+import { LoudnessMeter, TruePeakDetector, kWeighting, normalizationGain } from "./loudness";
 
 function sine(rate: number, hz: number, seconds: number, amplitude: number): Float32Array {
   return Float32Array.from(
@@ -115,5 +115,62 @@ describe("normalizationGain", () => {
     expect(normalizationGain({ integrated: -20, truePeak: -3 }, -14, -1)).toBeCloseTo(2);
     expect(normalizationGain({ integrated: -20, truePeak: -10 }, -14, -1)).toBeCloseTo(6);
     expect(normalizationGain({ integrated: -Infinity, truePeak: -Infinity }, -14, -1)).toBe(0);
+  });
+});
+
+describe("TruePeakDetector", () => {
+  it("matches the meter's true peak and restarts the maximum on reset", () => {
+    const loud = Float32Array.from({ length: 4800 }, (_, i) => Math.sin((Math.PI / 2) * i + Math.PI / 4));
+    const quiet = loud.map((v) => v * 0.1);
+    const reference = measure(48_000, [loud]).truePeak;
+    const detector = new TruePeakDetector(1);
+    detector.push([loud]);
+    expect(20 * Math.log10(detector.peak())).toBeCloseTo(reference, 6);
+    detector.reset();
+    detector.push([new Float32Array(48)]);
+    detector.reset();
+    detector.push([quiet]);
+    expect(20 * Math.log10(detector.peak())).toBeCloseTo(reference - 20, 2);
+  });
+
+  it("gives the meter's windowed peaks exactly as a separate detector reset per window", () => {
+    const window = 2400;
+    const left = Float32Array.from(
+      { length: 48_000 },
+      (_, i) => 0.3 * Math.sin(0.07 * i) + (i % 9973 === 0 ? 0.9 : 0),
+    );
+    const right = Float32Array.from(
+      { length: 48_000 },
+      (_, i) => 0.5 * Math.sin(1.9 * i + 0.3) * ((i >> 12) % 3),
+    );
+    const detector = new TruePeakDetector(2);
+    const separateMeter = new LoudnessMeter(48_000, 2);
+    const meter = new LoudnessMeter(48_000, 2);
+    const separate: number[] = [];
+    const windowed: number[] = [];
+    for (let at = 0; at < left.length; at += window) {
+      const planes = [left.subarray(at, at + window), right.subarray(at, at + window)];
+      separateMeter.push(planes);
+      detector.push(planes);
+      separate.push(detector.peak());
+      detector.reset();
+      meter.push(planes);
+      windowed.push(meter.peakSinceReset());
+      meter.resetPeak();
+    }
+    expect(windowed).toEqual(separate);
+    expect(meter.result()).toEqual(separateMeter.result());
+  });
+
+  it("gives the same peak for any chunking of the input", () => {
+    const signal = Float32Array.from({ length: 4800 }, (_, i) => 0.7 * Math.sin(2.3 * i + 0.4));
+    const whole = new TruePeakDetector(1);
+    whole.push([signal]);
+    const chunked = new TruePeakDetector(1);
+    const sizes = [37, 101, 999];
+    for (let at = 0, n = 0; at < signal.length; at += sizes[n++ % sizes.length] ?? 1) {
+      chunked.push([signal.subarray(at, at + (sizes[n % sizes.length] ?? 1))]);
+    }
+    expect(chunked.peak()).toBe(whole.peak());
   });
 });
