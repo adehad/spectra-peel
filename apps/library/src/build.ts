@@ -158,12 +158,13 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+/** Size and modification time, so a file keeps its stamp when its folder moves; callers key on the path themselves. */
 export async function stamp(path: string): Promise<string> {
   try {
     const info = await stat(path);
-    return `${path}:${info.size}:${info.mtimeMs}`;
+    return `${info.size}:${info.mtimeMs}`;
   } catch {
-    return `${path}:missing`;
+    return "missing";
   }
 }
 
@@ -181,7 +182,7 @@ export async function coverFile(track: Track, paths: Paths): Promise<string> {
 async function trimKey(track: Track, paths: Paths, templates: LoadedTemplates): Promise<string> {
   if (!track.stages.chimeTrim) return "off";
   const stamps = await Promise.all(
-    templates.names.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
+    templates.names.map(async (name) => [name, await stamp(join(templatesDir(paths), `${name}.f32`))]),
   );
   return createHash("sha256")
     .update(JSON.stringify([CHIME_DETECTOR_VERSION, stamps]))

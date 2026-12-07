@@ -18,6 +18,7 @@ import {
   templatesDir,
   pool,
   pruneStale,
+  stamp,
   vorbisTags,
   type BuildContext,
   type EncodeSettings,
@@ -234,6 +235,23 @@ async function duckTrack(raw = "Dhikr/D/01 Duck.wav"): Promise<Track> {
 
 const touch = (path: string, seconds: number): void => utimesSync(path, seconds, seconds);
 
+describe("stamp", () => {
+  it("is equal for two paths with the same size and modification time", async () => {
+    const dir = join(root, "stamps");
+    const a = join(dir, "a.wav");
+    const b = join(dir, "moved", "b.wav");
+    mkdirSync(dirname(b), { recursive: true });
+    writeFileSync(a, "same bytes");
+    writeFileSync(b, "same bytes");
+    touch(a, 1_000_000);
+    touch(b, 1_000_000);
+    expect(await stamp(b)).toBe(await stamp(a));
+    touch(b, 1_000_001);
+    expect(await stamp(b)).not.toBe(await stamp(a));
+    expect(await stamp(join(dir, "absent.wav"))).toBe("missing");
+  });
+});
+
 describe("analyseTrack", () => {
   it("reanalyses only when the input, the template set or the chime stage changed", async () => {
     tone("Dhikr/A/01 Trigger.mp3", "sine=frequency=500:duration=4", ["-c:a", "libmp3lame"]);
@@ -335,7 +353,7 @@ describe("buildTrack", { timeout: 150_000 }, () => {
     const m = newManifest([track]);
     await buildTrack(track, ctx(m, p));
     const first = track.analysis;
-    expect(first?.inputStamp).toContain("01 One.mp3");
+    expect(first?.inputStamp).toBe(await stamp(join(paths.raw, track.raw)));
     expect(track.result?.trim).toEqual(first?.trim);
     expect(existsSync(join(p.out, first?.fingerprint ?? "missing"))).toBe(true);
     await buildTrack(track, ctx(m, p), true);

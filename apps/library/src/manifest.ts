@@ -5,7 +5,7 @@ import type { AudioInfo, Trim } from "./ffmpeg";
 import { renameReplacing } from "./replace";
 
 /** Bump when a build setting changes (target, bitrate, fades) so every track rebuilds. */
-export const PIPELINE_VERSION = 3;
+export const PIPELINE_VERSION = 4;
 
 export type FieldStatus = "source" | "estimated" | "confirmed";
 
