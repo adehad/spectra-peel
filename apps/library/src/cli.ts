@@ -17,6 +17,15 @@ import {
   type Paths,
 } from "./build";
 import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
+import {
+  DropConflictError,
+  REMAP_WITHIN_SEC,
+  applyEdit,
+  dropTrack,
+  formatTrack,
+  undropTrack,
+  type EditCommand,
+} from "./curate";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { decodeMono } from "./ffmpeg";
 import {
@@ -29,17 +38,36 @@ import {
   type FingerprintTrack,
   type MatchOptions,
 } from "./fingerprint";
-import { buildGroups, formatGroups } from "./groups";
-import { assignPaths } from "./ledger";
+import { buildGroups, clusterPartners, formatGroups } from "./groups";
+import { assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
-import { loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
+import {
+  TAG_KEYS,
+  inputDuration,
+  loadManifest,
+  saveManifest,
+  type Analysis,
+  type Manifest,
+  type Track,
+} from "./manifest";
 import { scan } from "./scan";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
   "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
-  "groups, build, status";
+  "groups, build, drop, undrop, edit, label, show, status";
+const EDIT_USAGE =
+  "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
+  "ignore|unset <eventId> | reapply|discard";
+
+const negative = process.argv.slice(2).find((arg) => /^-\.?\d/.test(arg));
+if (negative !== undefined) {
+  console.error(
+    `got ${negative}: numbers are never negative here; a duck depth is positive dB, so 6 ducks by -6 dB`,
+  );
+  process.exit(1);
+}
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -50,6 +78,9 @@ const { values, positionals } = parseArgs({
     id: { type: "string" },
     force: { type: "boolean", default: false },
     retry: { type: "boolean", default: false },
+    keep: { type: "string" },
+    take: { type: "string" },
+    retain: { type: "string" },
   },
 });
 const paths: Paths = { raw: resolve(values.raw), out: resolve(values.out) };
@@ -97,13 +128,75 @@ async function fingerprintTrack(t: Track, analysis: Analysis): Promise<Fingerpri
   };
 }
 
-async function withManifest(work: (m: Manifest, save: () => Promise<void>) => Promise<void>): Promise<void> {
+async function withManifest(
+  work: (m: Manifest, save: () => Promise<void>) => Promise<void> | void,
+): Promise<void> {
   const lock = await acquireLock(lockPath, "cli");
   await withLock(lock, async () => {
     const manifest = await loadManifest(manifestPath);
     await work(manifest, () => saveManifest(manifestPath, manifest));
     await saveManifest(manifestPath, manifest);
   });
+}
+
+function findTrack(m: Manifest, id: string): Track {
+  const track = m.tracks.find((t) => t.id === id);
+  if (track === undefined) throw new Error(`no track with id ${id}`);
+  return track;
+}
+
+function decibels(text: string): number {
+  const n = Number(text);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`dB to duck by must be a positive number, got ${text}`);
+  return n;
+}
+
+function editCommand(sub: string | undefined, rest: readonly string[]): EditCommand {
+  const [first, second] = rest;
+  switch (sub) {
+    case "trim-start":
+    case "trim-end":
+      if (first === undefined) throw new Error(EDIT_USAGE);
+      return { kind: sub, sec: first === "clear" ? undefined : seconds(sub, first) };
+    case "duck":
+      if (first === undefined) throw new Error(EDIT_USAGE);
+      return second === undefined
+        ? { kind: "duck", eventId: first }
+        : { kind: "duck", eventId: first, gainDb: -decibels(second) };
+    case "ignore":
+    case "unset":
+      if (first === undefined) throw new Error(EDIT_USAGE);
+      return { kind: sub, eventId: first };
+    case "reapply":
+    case "discard":
+      return { kind: sub };
+    case undefined:
+    default:
+      throw new Error(EDIT_USAGE);
+  }
+}
+
+function tagKeys(option: string, text: string | undefined): Set<string> {
+  const keys = (text ?? "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  for (const key of keys) {
+    if (!TAG_KEYS.some((k) => k === key)) throw new Error(`--${option}: unknown tag ${key}`);
+  }
+  return new Set(keys);
+}
+
+/** The one other kept member of the dropped track's same-recording cluster, if there is exactly one. */
+async function defaultKeep(m: Manifest, id: string): Promise<string | undefined> {
+  const file = await loadMatches(matchesFile(paths.out));
+  const partners = clusterPartners(buildGroups(m, file?.matches ?? []), m, id);
+  if (partners.length > 1) {
+    throw new Error(
+      `${id} has ${partners.length} kept copies (${partners.join(", ")}); choose one with --keep`,
+    );
+  }
+  return partners[0];
 }
 
 function count(m: Manifest, pred: (t: Track) => boolean): number {
@@ -185,7 +278,6 @@ async function main(): Promise<void> {
       if (sub === "fold-titles") {
         return withManifest((m) => {
           console.log(`folded ${foldTitles(m)} titles`);
-          return Promise.resolve();
         });
       }
       if (file === undefined || (sub !== "export" && sub !== "import")) {
@@ -308,24 +400,101 @@ async function main(): Promise<void> {
       console.log(`${groups.length} groups, ${same} unresolved, ${when}`);
       return;
     }
+    case "drop": {
+      const [id] = args;
+      if (id === undefined) {
+        throw new Error("usage: drop <id> [--keep <id>] [--take <tag,tag>] [--retain <tag,tag>]");
+      }
+      const resolution = { take: tagKeys("take", values.take), retain: tagKeys("retain", values.retain) };
+      return withManifest(async (m) => {
+        const drop = findTrack(m, id);
+        const keepId = values.keep ?? (await defaultKeep(m, id));
+        const keep = keepId === undefined ? undefined : findTrack(m, keepId);
+        try {
+          dropTrack(m, drop, keep, resolution);
+        } catch (error) {
+          if (!(error instanceof DropConflictError)) throw error;
+          const keys = error.conflicts.map((c) => c.key).join(",");
+          throw new Error(
+            `${error.message}\nnot covered: ${keys}; add each to --take (dropped value) or --retain (kept value)`,
+            { cause: error },
+          );
+        }
+        console.log(keep === undefined ? `dropped ${id}` : `dropped ${id}; tags merged onto ${keep.id}`);
+      });
+    }
+    case "undrop": {
+      const [id] = args;
+      if (id === undefined) throw new Error("usage: undrop <id>");
+      return withManifest((m) => {
+        undropTrack(m, findTrack(m, id));
+        console.log(`restored ${id}; build to write its output again`);
+      });
+    }
+    case "edit": {
+      const [id, sub, ...rest] = args;
+      if (id === undefined) throw new Error(EDIT_USAGE);
+      const change = editCommand(sub, rest);
+      return withManifest((m) => {
+        const track = findTrack(m, id);
+        for (const lost of applyEdit(track, change)) {
+          const at = lost.startSec === undefined ? "" : ` at ${lost.startSec.toFixed(2)} s`;
+          console.warn(
+            `dropped ${lost.kind} ${lost.eventId}${at}: no event starts within ${REMAP_WITHIN_SEC} s of it`,
+          );
+        }
+        process.stdout.write(formatTrack(track));
+      });
+    }
+    case "label": {
+      const [id, ...words] = args;
+      if (id === undefined) throw new Error("usage: label <id> [text]; no text clears the label");
+      return withManifest((m) => {
+        const track = findTrack(m, id);
+        setVersionLabel(m, track, words.join(" "));
+        console.log(track.versionLabel === undefined ? `cleared the label on ${id}` : `labelled ${id}`);
+      });
+    }
+    case "show": {
+      const [id] = args;
+      if (id === undefined) throw new Error("usage: show <id>");
+      process.stdout.write(formatTrack(findTrack(await loadManifest(manifestPath), id)));
+      return;
+    }
     case "status": {
       const m = await loadManifest(manifestPath);
       console.table({
         tracks: m.tracks.length,
-        built: count(m, (t) => t.result !== undefined),
+        dropped: count(m, (t) => t.excluded === true),
+        built: count(m, (t) => t.result !== undefined && t.excluded !== true),
+        "build failed": count(m, (t) => t.buildError !== undefined),
+        analysed: count(m, (t) => t.analysis !== undefined),
+        "with events": count(m, (t) => (t.analysis?.events.length ?? 0) > 0),
+        edited: count(m, (t) => t.edits !== undefined),
+        "edits-stale": count(m, (t) => t.flags.includes("edits-stale")),
         downloaded: count(m, (t) => t.download?.status === "used"),
         "length-mismatch": count(m, (t) => t.flags.includes("length-mismatch")),
         "download-failed": count(m, (t) => t.flags.includes("download-failed")),
         "meta-failed": count(m, (t) => t.flags.includes("meta-failed")),
+        limited: count(m, (t) => t.flags.includes("limited")),
         "loudness-capped": count(m, (t) => t.flags.includes("loudness-capped")),
+        "peak-over": count(m, (t) => t.flags.includes("peak-over")),
         silent: count(m, (t) => t.flags.includes("silent")),
         trimmed: count(m, (t) => {
           if (t.result === undefined) return false;
-          const duration = t.download?.status === "used" ? t.download.durationSec : t.info.durationSec;
+          const duration = inputDuration(t);
           return t.result.trim.startSec > 0 || t.result.trim.endSec < duration - 0.01;
         }),
         "no title": count(m, (t) => t.tags.title === undefined),
       });
+      const events: Record<string, Record<string, number>> = {};
+      for (const t of m.tracks) {
+        for (const e of t.analysis?.events ?? []) {
+          const row = (events[e.kind] ??= {});
+          row[e.position] = (row[e.position] ?? 0) + 1;
+        }
+      }
+      if (Object.keys(events).length > 0) console.table(events);
       return;
     }
     case undefined:

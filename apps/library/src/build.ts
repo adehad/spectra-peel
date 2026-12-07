@@ -10,6 +10,7 @@ import { PCM_RATE, coverJpeg, encodeOpus, encodeOpusFromPcm, measureLoudness, ty
 import { allocatePath } from "./ledger";
 import {
   buildKey,
+  inputDuration,
   setFlag,
   type Analysis,
   type Duck,
@@ -142,9 +143,6 @@ export function vorbisTags(track: Track, outputLufs: number): [string, string][]
 export function inputPath(track: Track, paths: Paths): string {
   return track.download?.status === "used" ? track.download.file : join(paths.raw, track.raw);
 }
-
-const inputDuration = (track: Track): number =>
-  track.download?.status === "used" ? track.download.durationSec : track.info.durationSec;
 
 const analysisLoudness = (analysis: Analysis): LoudnessResult => ({
   integrated: analysis.integratedLufs ?? -Infinity,

@@ -194,6 +194,10 @@ export function mergeTags(current: Tags, incoming: Tags): Tags {
   return out;
 }
 
+/** The duration of the file analyse and build read: the downloaded source when it is used, else the raw file. */
+export const inputDuration = (track: Track): number =>
+  track.download?.status === "used" ? track.download.durationSec : track.info.durationSec;
+
 export function setFlag(track: Track, flag: string, on: boolean): void {
   const has = track.flags.includes(flag);
   if (on && !has) track.flags.push(flag);
