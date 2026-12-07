@@ -6,10 +6,12 @@ import {
   binDir,
   buildTrack,
   foldersOverlap,
+  inputPath,
   metaDir,
   pool,
   pruneStale,
   sourcesDir,
+  stamp,
   templatesDir,
   type BuildContext,
   type Paths,
@@ -17,15 +19,24 @@ import {
 import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { decodeMono } from "./ffmpeg";
+import {
+  matchesFile,
+  matchTracks,
+  nativeFeatures,
+  readFingerprint,
+  saveMatches,
+  type FingerprintTrack,
+  type MatchOptions,
+} from "./fingerprint";
 import { assignPaths } from "./ledger";
 import { acquireLock, withLock } from "./lock";
-import { loadManifest, saveManifest, type Manifest, type Track } from "./manifest";
+import { loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
-  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, build, status";
+  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, build, status";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -70,6 +81,17 @@ function selectTracks(m: Manifest): Track[] {
   if (chosen === undefined) throw new Error(`no track with id ${id}`);
   if (chosen.excluded === true) throw new Error(`track ${id} is dropped`);
   return [chosen];
+}
+
+async function fingerprintTrack(t: Track, analysis: Analysis): Promise<FingerprintTrack> {
+  return {
+    id: t.id,
+    title: t.tags.title?.value ?? t.tags.titleArabic?.value ?? "",
+    performer: t.tags.performer?.value ?? "",
+    input: inputPath(t, paths),
+    trim: analysis.trim,
+    coarse: await readFingerprint(join(paths.out, analysis.fingerprint)),
+  };
 }
 
 async function withManifest(work: (m: Manifest, save: () => Promise<void>) => Promise<void>): Promise<void> {
@@ -198,6 +220,53 @@ async function main(): Promise<void> {
         });
         if (failures > 0) process.exitCode = 1;
       });
+    }
+    case "fingerprint": {
+      const jobs = jobCount();
+      const tracks: FingerprintTrack[] = [];
+      let failures = 0;
+      await withManifest(async (m, save) => {
+        const templates = await loadTemplates(templatesDir(paths));
+        const failed = new Set<string>();
+        await pool(selectTracks(m), jobs, async (t) => {
+          try {
+            await analyseTrack(t, paths, templates);
+          } catch (error) {
+            failed.add(t.id);
+            console.error(`analysis failed ${t.raw}: ${message(error)}`);
+          }
+          await save();
+        });
+        failures = failed.size;
+        for (const t of m.tracks.filter((x) => x.excluded !== true)) {
+          const analysis = t.analysis;
+          if (analysis === undefined || failed.has(t.id)) {
+            console.warn(`skipped ${t.raw}: no current analysis`);
+            continue;
+          }
+          const current = await stamp(inputPath(t, paths)).catch(() => undefined);
+          if (current !== analysis.inputStamp) {
+            console.warn(`skipped ${t.raw}: analysis is stale, run analyse`);
+            continue;
+          }
+          tracks.push(await fingerprintTrack(t, analysis));
+        }
+      });
+      const options: MatchOptions = {
+        onFailure: (a, b, error) => {
+          failures++;
+          console.error(`match failed ${a} ${b}: ${message(error)}`);
+        },
+      };
+      if (values.id !== undefined) options.focus = values.id;
+      const matches = await matchTracks(tracks, (t) => nativeFeatures(t.input, t.trim), options);
+      await saveMatches(matchesFile(paths.out), { at: new Date().toISOString(), matches });
+      const same = matches.filter((x) => x.same).length;
+      console.log(
+        `${tracks.length} fingerprints, ${matches.length} candidate pairs, ${same} same-recording hints`,
+      );
+      if (failures > 0) process.exitCode = 1;
+      return;
     }
     case "build": {
       const jobs = jobCount();

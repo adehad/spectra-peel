@@ -160,7 +160,7 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
-async function stamp(path: string): Promise<string> {
+export async function stamp(path: string): Promise<string> {
   try {
     const info = await stat(path);
     return `${path}:${info.size}:${info.mtimeMs}`;
