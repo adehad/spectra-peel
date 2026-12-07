@@ -1,13 +1,14 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
 import {
   LOUDNESS_TARGET,
   analyseTrack,
   MAX_LIMIT_DB,
+  buildKeyFor,
   buildTrack,
   coversDir,
   foldersOverlap,
@@ -20,7 +21,7 @@ import {
   type BuildContext,
   type Paths,
 } from "./build";
-import { measureLoudness, probe } from "./ffmpeg";
+import { decodeMono, measureLoudness, probe } from "./ffmpeg";
 import { DEFAULT_STAGES, newManifest, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
 import { removeTemp } from "./testing/temp";
@@ -126,6 +127,9 @@ beforeAll(() => {
     "96k",
   ]);
   tone("Dhikr/W/01 Two.mp3", "sine=frequency=300:duration=3", ["-c:a", "libmp3lame"]);
+  const duckTone = "0.05*sin(2*PI*300*t)+if(between(t,3,3.1),0.5*sin(2*PI*1000*t),0)";
+  tone("Dhikr/D/01 Duck.wav", `aevalsrc='${duckTone}|${duckTone}':s=48000:d=6`);
+  tone("Dhikr/D/02 Mono.wav", `aevalsrc='${duckTone}':s=48000:d=6`);
 });
 
 afterAll(async () => {
@@ -147,6 +151,19 @@ async function freshTrack(raw: string): Promise<Track> {
 
 const isolated = (name: string): Paths => ({ raw: paths.raw, out: join(root, name) });
 const fileFor = (p: Paths, track: Track): string => join(libraryDir(p), track.result?.output ?? "");
+
+async function rmsDb(file: string, from: number, to: number): Promise<number> {
+  const pcm = await decodeMono(file, from, to - from, 48_000);
+  let sum = 0;
+  for (const v of pcm) sum += v * v;
+  return 10 * Math.log10(sum / pcm.length);
+}
+
+async function duckTrack(raw = "Dhikr/D/01 Duck.wav"): Promise<Track> {
+  const track = await freshTrack(raw);
+  track.stages.loudness = false;
+  return track;
+}
 
 const touch = (path: string, seconds: number): void => utimesSync(path, seconds, seconds);
 
@@ -204,6 +221,47 @@ describe("analyseTrack", () => {
 });
 
 describe("buildTrack", { timeout: 150_000 }, () => {
+  it("predicts the key a build records, and a tag edit changes it", async () => {
+    const p = isolated("out-key");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    await buildTrack(track, ctx(newManifest([track]), p));
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    const keyCtx = { paths: p, templates: noTemplates };
+    expect(await buildKeyFor(track, keyCtx, analysis)).toBe(track.result?.key);
+    track.tags.genre = { value: "Qasida", status: "confirmed" };
+    expect(await buildKeyFor(track, keyCtx, analysis)).not.toBe(track.result?.key);
+  });
+
+  it("rebuilds when only the chime trim changes", async () => {
+    const p = isolated("out-chime-trim");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    const trim = { startSec: analysis.trim.startSec + 0.5, endSec: analysis.trim.endSec };
+    track.analysis = { ...analysis, trim };
+    expect(await buildKeyFor(track, { paths: p, templates: noTemplates }, track.analysis)).not.toBe(
+      track.result?.key,
+    );
+    expect(await buildTrack(track, ctx(m, p))).toBe("built");
+    expect(track.result?.trim).toEqual(trim);
+  });
+
+  it("keeps a build while the chime trim and the edits apply nothing new", async () => {
+    const p = isolated("out-chime-same");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    track.analysis = { ...analysis, trim: { ...analysis.trim } };
+    expect(await buildTrack(track, ctx(m, p))).toBe("unchanged");
+    track.edits = { inputStamp: analysis.inputStamp, ducks: [], ignored: [] };
+    expect(await buildTrack(track, ctx(m, p))).toBe("unchanged");
+  });
+
   it("analyses the input first and reuses the analysis while nothing changes", async () => {
     const p = isolated("out-analysis");
     const track = await freshTrack("Dhikr/B/01 One.mp3");
@@ -284,6 +342,7 @@ describe("buildTrack", { timeout: 150_000 }, () => {
     };
     makeCover("testsrc");
     expect(await buildTrack(track, ctx(m))).toBe("built");
+    expect((await probe(fileFor(paths, track))).hasCover).toBe(true);
     expect(await buildTrack(track, ctx(m))).toBe("unchanged");
     makeCover("testsrc2");
     const later = new Date(Date.now() + 60_000);
@@ -308,6 +367,129 @@ describe("buildTrack", { timeout: 150_000 }, () => {
     expect(await buildTrack(track, ctx(m))).toBe("built");
     await pruneStale(m, paths);
     expect(existsSync(outside)).toBe(true);
+  });
+});
+
+describe("edits in the build", () => {
+  it("ducks an event by 10 dB in its window and leaves the rest alone", async () => {
+    const plainOut = isolated("out-plain");
+    const duckedOut = isolated("out-ducked");
+    const plain = await duckTrack();
+    const ducked = await duckTrack();
+    const analysis = await analyseTrack(ducked, duckedOut, noTemplates);
+    ducked.edits = {
+      inputStamp: analysis.inputStamp,
+      ducks: [{ eventId: "manual", startSec: 2.95, endSec: 3.15, gainDb: -10 }],
+      ignored: [],
+    };
+    await buildTrack(plain, ctx(newManifest([plain]), plainOut));
+    await buildTrack(ducked, ctx(newManifest([ducked]), duckedOut));
+    const a = fileFor(plainOut, plain);
+    const b = fileFor(duckedOut, ducked);
+    expect((await rmsDb(a, 3, 3.1)) - (await rmsDb(b, 3, 3.1))).toBeCloseTo(10, 0);
+    expect(Math.abs((await rmsDb(a, 1, 2)) - (await rmsDb(b, 1, 2)))).toBeLessThan(0.5);
+  });
+
+  it("refuses edits made against another input and flags the track", async () => {
+    const track = await duckTrack();
+    track.edits = {
+      inputStamp: "elsewhere.wav:1:1",
+      trimStartSec: 1,
+      ducks: [{ eventId: "manual", startSec: 2.95, endSec: 3.15, gainDb: -10 }],
+      ignored: [],
+    };
+    await buildTrack(track, ctx(newManifest([track]), isolated("out-stale")));
+    expect(track.flags).toContain("edits-stale");
+    expect(track.result?.trim.startSec).toBe(0);
+  });
+
+  it("flags edits stale as soon as a changed input is analysed, without building", async () => {
+    tone("Dhikr/D/02 Stale.wav", "sine=frequency=500:duration=4");
+    const p = isolated("out-stale-analyse");
+    const track = await freshTrack("Dhikr/D/02 Stale.wav");
+    const analysis = await analyseTrack(track, p, noTemplates);
+    track.edits = { inputStamp: analysis.inputStamp, trimStartSec: 1, ducks: [], ignored: [] };
+    touch(join(paths.raw, track.raw), 1_000_000);
+    await analyseTrack(track, p, noTemplates);
+    expect(track.flags).toContain("edits-stale");
+    expect(track.result).toBeUndefined();
+  });
+
+  it("applies the user's trim and logs a duck outside it", async () => {
+    const p = isolated("out-skip");
+    const track = await duckTrack();
+    const analysis = await analyseTrack(track, p, noTemplates);
+    track.edits = {
+      inputStamp: analysis.inputStamp,
+      trimEndSec: 4,
+      ducks: [{ eventId: "late", startSec: 5, endSec: 5.5, gainDb: -6 }],
+      ignored: [],
+    };
+    const lines: string[] = [];
+    await buildTrack(track, { ...ctx(newManifest([track]), p), log: (line) => lines.push(line) });
+    expect(track.result?.trim).toEqual({ startSec: 0, endSec: 4 });
+    expect(track.flags).not.toContain("edits-stale");
+    expect(lines).toEqual([`${track.id}: duck late lies outside the trim and was skipped`]);
+  });
+
+  it("keys on the analysis it is given, not the one stored on the track", async () => {
+    const p = isolated("out-key-analysis");
+    const track = await duckTrack();
+    await buildTrack(track, ctx(newManifest([track]), p));
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    const keyCtx = { paths: p, templates: noTemplates };
+    track.analysis = { ...analysis, inputStamp: "elsewhere.wav:1:1" };
+    expect(await buildKeyFor(track, keyCtx, analysis)).toBe(track.result?.key);
+    expect(await buildKeyFor(track, keyCtx, track.analysis)).not.toBe(track.result?.key);
+  });
+
+  it("keeps the key when an event is ignored or a duck lies outside the trim", async () => {
+    const p = isolated("out-ignore");
+    const track = await duckTrack();
+    const analysis = await analyseTrack(track, p, noTemplates);
+    const m = newManifest([track]);
+    track.edits = { inputStamp: analysis.inputStamp, trimEndSec: 4, ducks: [], ignored: [] };
+    expect(await buildTrack(track, ctx(m, p))).toBe("built");
+    track.edits.ignored.push("e1");
+    track.edits.ducks.push({ eventId: "late", startSec: 5, endSec: 5.5, gainDb: -6 });
+    expect(await buildTrack(track, ctx(m, p))).toBe("unchanged");
+  });
+
+  it("keeps a mono source mono when it ducks", async () => {
+    const p = isolated("out-mono");
+    const track = await duckTrack("Dhikr/D/02 Mono.wav");
+    const analysis = await analyseTrack(track, p, noTemplates);
+    track.edits = {
+      inputStamp: analysis.inputStamp,
+      ducks: [{ eventId: "manual", startSec: 2.95, endSec: 3.15, gainDb: -10 }],
+      ignored: [],
+    };
+    await buildTrack(track, ctx(newManifest([track]), p));
+    expect((await probe(fileFor(p, track))).channels).toBe(1);
+  });
+
+  it.each([
+    ["plain", false],
+    ["ducked", true],
+  ])("leaves no part file when a %s build fails to write its output", async (name, duck) => {
+    const p = isolated(`out-fail-${name}`);
+    const track = await duckTrack();
+    const m = newManifest([track]);
+    const analysis = await analyseTrack(track, p, noTemplates);
+    if (duck) {
+      track.edits = {
+        inputStamp: analysis.inputStamp,
+        ducks: [{ eventId: "manual", startSec: 2.95, endSec: 3.15, gainDb: -10 }],
+        ignored: [],
+      };
+    }
+    await buildTrack(track, ctx(m, p));
+    const output = fileFor(p, track);
+    rmSync(output);
+    mkdirSync(join(output, "occupied"), { recursive: true });
+    await expect(buildTrack(track, ctx(m, p), true)).rejects.toThrow(/EPERM|EISDIR|EEXIST|ENOTEMPTY|EACCES/);
+    expect(readdirSync(dirname(output)).filter((f) => f.endsWith(".part.opus"))).toEqual([]);
   });
 });
 

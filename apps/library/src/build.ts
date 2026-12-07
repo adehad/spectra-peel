@@ -1,14 +1,24 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
+import { access, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join, relative as relativeTo, resolve, sep } from "node:path";
 import type { LoudnessResult } from "@spectra-peel/engine";
 import { analyseInput } from "./analyse";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
-import { coverJpeg, encodeOpus, type Trim } from "./ffmpeg";
+import { DuckEnvelope, appliedEdits, effectiveTrim, splitDucks } from "./envelope";
+import { PCM_RATE, coverJpeg, encodeOpus, encodeOpusFromPcm, measureLoudness, type Trim } from "./ffmpeg";
 import { allocatePath } from "./ledger";
-import { buildKey, setFlag, type Analysis, type Manifest, type Track } from "./manifest";
+import {
+  buildKey,
+  setFlag,
+  type Analysis,
+  type Duck,
+  type KeyEdits,
+  type Manifest,
+  type Track,
+} from "./manifest";
 import { safeFileName } from "./names";
+import { writeTags } from "./tagger";
 
 export const LOUDNESS_TARGET = -16;
 export const TRUE_PEAK_CEILING = -1;
@@ -56,6 +66,7 @@ export interface BuildContext {
   manifest: Manifest;
   paths: Paths;
   templates: LoadedTemplates;
+  log?: (message: string) => void;
 }
 
 export const libraryDir = (paths: Paths): string => join(paths.out, "library");
@@ -119,7 +130,7 @@ async function stamp(path: string): Promise<string> {
   }
 }
 
-async function coverFile(track: Track, paths: Paths): Promise<string> {
+export async function coverFile(track: Track, paths: Paths): Promise<string> {
   const chosen = track.tags.cover?.value;
   if (chosen !== undefined && (await exists(chosen))) return chosen;
   const collection = track.tags.collection?.value;
@@ -172,7 +183,70 @@ export async function analyseTrack(
     ceilingDbtp: TRUE_PEAK_CEILING - ENCODE_HEADROOM_DB,
   });
   track.analysis = analysis;
+  setFlag(track, "edits-stale", appliedEdits(track.edits, analysis.inputStamp).stale);
   return analysis;
+}
+
+/** What a build key reads besides the track: the folders and the chime templates. */
+export type KeyContext = Pick<BuildContext, "paths" | "templates">;
+
+/** One processing stage's part of the build key; `undefined` when the stage is off, so it adds nothing. */
+export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyContext) => unknown;
+
+/**
+ * Every stage that changes the output adds its part here. This is a static list, not a registration at
+ * import time, so the server's build state and the build always see the same parts.
+ */
+const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = {};
+
+function stageKeyParts(track: Track, analysis: Analysis, ctx: KeyContext): Record<string, unknown> {
+  const parts: Record<string, unknown> = {};
+  for (const [stage, part] of Object.entries(STAGE_KEY_PARTS)) {
+    const value = part(track, analysis, ctx);
+    if (value !== undefined) parts[stage] = value;
+  }
+  return parts;
+}
+
+interface EditPlan {
+  stale: boolean;
+  trim: Trim;
+  kept: Duck[];
+  skipped: Duck[];
+  applied: KeyEdits;
+}
+
+/** The trim and ducks a build applies from the track's edits against `analysis`. */
+function editPlan(track: Track, analysis: Analysis): EditPlan {
+  const { edits, stale } = appliedEdits(track.edits, analysis.inputStamp);
+  const trim = effectiveTrim(analysis.trim, edits);
+  const { kept, skipped } = splitDucks(edits?.ducks ?? [], trim);
+  return { stale, trim, kept, skipped, applied: { trim, ducks: kept } };
+}
+
+/**
+ * The key a build of this track records. `buildTrack` and the server's build state both call this, so a
+ * `result.key` that differs means the track is stale.
+ */
+export async function buildKeyFor(track: Track, ctx: KeyContext, analysis: Analysis): Promise<string> {
+  const { paths, templates } = ctx;
+  const input = inputPath(track, paths);
+  const templateNames = track.stages.chimeTrim ? templates.names : [];
+  const stamps = await Promise.all([
+    stamp(input),
+    stamp(await coverFile(track, paths)),
+    ...templateNames.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
+  ]);
+  const { applied } = editPlan(track, analysis);
+  return buildKey(
+    track,
+    input,
+    templateNames,
+    stamps,
+    analysis.inputStamp,
+    applied,
+    stageKeyParts(track, analysis, ctx),
+  );
 }
 
 function isInside(dir: string, path: string): boolean {
@@ -191,26 +265,31 @@ export async function buildTrack(
   ctx: BuildContext,
   force = false,
 ): Promise<"built" | "unchanged"> {
-  const { manifest, paths, templates } = ctx;
+  const { manifest, paths } = ctx;
   const input = inputPath(track, paths);
-  const inputStamp = await stamp(input);
-  const analysis = await analyseTrack(track, paths, templates, false, inputStamp);
+  const analysis = await analyseTrack(track, paths, ctx.templates, false, await stamp(input));
+  const { stale, trim, kept, skipped } = editPlan(track, analysis);
+  setFlag(track, "edits-stale", stale);
   const coverSource = await coverFile(track, paths);
-  const templateNames = track.stages.chimeTrim ? templates.names : [];
-  const stamps = await Promise.all([
-    Promise.resolve(inputStamp),
-    stamp(coverSource),
-    ...templateNames.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
-  ]);
-  const key = buildKey(track, input, templateNames, stamps);
+  const key = await buildKeyFor(track, ctx, analysis);
   const relative = allocatePath(manifest, track);
   const output = join(libraryDir(paths), relative);
   if (!force && track.result?.key === key && track.result.output === relative && (await exists(output))) {
     return "unchanged";
   }
 
-  const { trim } = analysis;
-  const measured = analysisLoudness(analysis);
+  for (const duck of skipped)
+    ctx.log?.(`${track.id}: duck ${duck.eventId} lies outside the trim and was skipped`);
+  const envelope = kept.length === 0 ? undefined : new DuckEnvelope(kept, trim.startSec, PCM_RATE);
+  const sameRegion = trim.startSec === analysis.trim.startSec && trim.endSec === analysis.trim.endSec;
+  const measured =
+    envelope === undefined && sameRegion
+      ? analysisLoudness(analysis)
+      : await measureLoudness(
+          input,
+          trim,
+          envelope === undefined ? undefined : (planes, frame) => envelope.apply(planes, frame),
+        );
   const silent = !Number.isFinite(measured.integrated);
   const plan: LoudnessPlan =
     track.stages.loudness && !silent ? loudnessPlan(measured) : { gainDb: 0, capped: false };
@@ -221,15 +300,32 @@ export async function buildTrack(
 
   await mkdir(dirname(output), { recursive: true });
   const art = await coverJpeg(coverSource);
-  await encodeOpus({
-    input,
-    output,
-    trim,
-    gainDb,
-    ...(limitDbfs === undefined ? {} : { limitDbfs }),
-    tags: vorbisTags(track, measured.integrated + gainDb),
-    ...(art === undefined ? {} : { cover: art }),
-  });
+  const part = output.replace(/\.opus$/, ".part.opus");
+  try {
+    if (envelope === undefined) {
+      await encodeOpus({
+        input,
+        output: part,
+        trim,
+        gainDb,
+        ...(limitDbfs === undefined ? {} : { limitDbfs }),
+      });
+    } else {
+      const gain = 10 ** (gainDb / 20);
+      await encodeOpusFromPcm({
+        input,
+        output: part,
+        trim,
+        channels: Math.max(1, Math.min(track.info.channels, 2)),
+        stage: (planes, frame) => envelope.apply(planes, frame, gain),
+        ...(limitDbfs === undefined ? {} : { limitDbfs }),
+      });
+    }
+    writeTags(part, vorbisTags(track, measured.integrated + gainDb), art);
+    await rename(part, output);
+  } finally {
+    await rm(part, { force: true }).catch(() => undefined);
+  }
   track.result = {
     output: relative,
     key,

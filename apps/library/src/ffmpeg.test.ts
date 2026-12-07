@@ -1,10 +1,18 @@
-import { existsSync, mkdtempSync, renameSync, unlinkSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
-import { coverJpeg, decodeMono, encodeOpus, measureLoudness, probe, streamPcm } from "./ffmpeg";
+import {
+  coverJpeg,
+  decodeMono,
+  encodeOpus,
+  encodeOpusFromPcm,
+  measureLoudness,
+  probe,
+  streamPcm,
+} from "./ffmpeg";
 import { removeTemp } from "./testing/temp";
 
 const dir = mkdtempSync(join(tmpdir(), "library-ffmpeg-"));
@@ -73,27 +81,105 @@ describe("ffmpeg helpers", () => {
     expect(pcm.length).toBeLessThan(33_000);
   });
 
-  it("encodes Opus with only our tags, the cover and the gain", async () => {
+  it("encodes Opus with the gain and none of the source's tags or pictures", async () => {
     const out = join(dir, "out.opus");
     const before = await measureLoudness(mp3, { startSec: 0, endSec: 6 });
-    const cover = await coverJpeg(mp3);
-    expect(cover).toBeDefined();
-    await encodeOpus({
-      input: mp3,
-      output: out,
-      trim: { startSec: 1, endSec: 5 },
-      gainDb: 6,
-      tags: [["TITLE", "Ṣalātul Badriyyah"]],
-      ...(cover === undefined ? {} : { cover }),
-    });
+    await encodeOpus({ input: mp3, output: out, trim: { startSec: 1, endSec: 5 }, gainDb: 6 });
     const info = await probe(out);
     expect(info.codec).toBe("opus");
     expect(info.durationSec).toBeCloseTo(4, 0);
-    expect(info.tags["title"]).toBe("Ṣalātul Badriyyah");
+    expect(info.tags["title"]).toBeUndefined();
     expect(info.tags["purl"]).toBeUndefined();
-    expect(info.hasCover).toBe(true);
+    expect(info.hasCover).toBe(false);
     const after = await measureLoudness(out, { startSec: 0, endSec: 4 });
     expect(after.integrated - before.integrated).toBeCloseTo(6, 0);
+  });
+
+  it("extracts the embedded picture as a JPEG", async () => {
+    const cover = await coverJpeg(mp3);
+    expect(cover?.[0]).toBe(0xff);
+    expect(cover?.[1]).toBe(0xd8);
+  });
+
+  it("encodes the decoded samples after the stage changes them", async () => {
+    const plain = join(dir, "plain.opus");
+    const halved = join(dir, "halved.opus");
+    const trim = { startSec: 0, endSec: 4 };
+    await encodeOpus({ input: mp3, output: plain, trim, gainDb: 0 });
+    let frames = 0;
+    await encodeOpusFromPcm({
+      input: mp3,
+      output: halved,
+      trim,
+      channels: 1,
+      stage: (planes, first) => {
+        expect(first).toBe(frames);
+        frames += planes[0]?.length ?? 0;
+        for (const p of planes) for (let i = 0; i < p.length; i++) p[i] = (p[i] ?? 0) / 2;
+      },
+    });
+    expect(Math.abs(frames - 4 * 48_000)).toBeLessThan(2_000);
+    const a = await measureLoudness(plain, trim);
+    const b = await measureLoudness(halved, trim);
+    expect(a.integrated - b.integrated).toBeCloseTo(6.02, 0);
+  });
+
+  it("rejects with the stage's error", async () => {
+    await expect(
+      encodeOpusFromPcm({
+        input: mp3,
+        output: join(dir, "thrown.opus"),
+        trim: { startSec: 0, endSec: 4 },
+        channels: 1,
+        stage: () => {
+          throw new Error("stage failed");
+        },
+      }),
+    ).rejects.toThrow("stage failed");
+  });
+
+  it("rejects a piped encode of a missing input", async () => {
+    await expect(
+      encodeOpusFromPcm({
+        input: join(dir, "missing.mp3"),
+        output: join(dir, "missing-piped.opus"),
+        trim: { startSec: 0, endSec: 1 },
+        channels: 1,
+        stage: () => undefined,
+      }),
+    ).rejects.toThrow("ffmpeg exited with");
+  });
+
+  it("rejects with the encoder's error, not a broken pipe, when the encoder fails", async () => {
+    await expect(
+      encodeOpusFromPcm({
+        input: mp3,
+        output: join(dir, "no-such-folder", "encoder-failed.opus"),
+        trim: { startSec: 0, endSec: 6 },
+        channels: 2,
+        stage: () => undefined,
+      }),
+    ).rejects.toThrow(/^ffmpeg exited with \d+: \S/);
+  });
+
+  it("releases the input and the output once a piped encode has failed", async () => {
+    const input = join(dir, "held.mp3");
+    const output = join(dir, "held.opus");
+    copyFileSync(mp3, input);
+    await expect(
+      encodeOpusFromPcm({
+        input,
+        output,
+        trim: { startSec: 0, endSec: 6 },
+        channels: 2,
+        stage: () => {
+          throw new Error("stage failed");
+        },
+      }),
+    ).rejects.toThrow("stage failed");
+    rmSync(output, { force: true });
+    rmSync(input);
+    expect(existsSync(input)).toBe(false);
   });
 
   it("holds peaks under the limit when gain would push them past it", async () => {
@@ -104,7 +190,6 @@ describe("ffmpeg helpers", () => {
       trim: { startSec: 0, endSec: 4 },
       gainDb: 45,
       limitDbfs: -2.5,
-      tags: [],
     });
     const after = await measureLoudness(out, { startSec: 0, endSec: 4 });
     expect(after.truePeak).toBeLessThan(-1);
@@ -147,7 +232,7 @@ describe("ffmpeg helpers", () => {
     expect(Math.abs(frames - 6 * 48_000)).toBeLessThan(4_000);
   });
 
-  it("leaves no part file when encoding fails", async () => {
+  it("rejects for a missing input without writing the output", async () => {
     const out = join(dir, "failed.opus");
     await expect(
       encodeOpus({
@@ -155,10 +240,8 @@ describe("ffmpeg helpers", () => {
         output: out,
         trim: { startSec: 0, endSec: 1 },
         gainDb: 0,
-        tags: [],
       }),
     ).rejects.toThrow("ffmpeg exited with");
-    expect(existsSync(join(dir, "failed.part.opus"))).toBe(false);
     expect(existsSync(out)).toBe(false);
   });
 
@@ -169,7 +252,6 @@ describe("ffmpeg helpers", () => {
         output: join(dir, "x.ogg"),
         trim: { startSec: 0, endSec: 1 },
         gainDb: 0,
-        tags: [],
       }),
     ).rejects.toThrow(".opus");
   });

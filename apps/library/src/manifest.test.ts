@@ -14,6 +14,7 @@ import {
   saveManifest,
   setFlag,
   trackId,
+  type KeyEdits,
   type Track,
 } from "./manifest";
 import { removeTemp } from "./testing/temp";
@@ -72,30 +73,66 @@ describe("mergeTags", () => {
   });
 });
 
+const STAMP = "in.mp3:1:1";
+const noEdits: KeyEdits = { trim: { startSec: 0, endSec: 60 }, ducks: [] };
+const key = (t: Track, stamps: string[] = [], applied = noEdits, analysisStamp = STAMP): string =>
+  buildKey(t, "in.mp3", [], stamps, analysisStamp, applied);
+const duck = { eventId: "e1", startSec: 1, endSec: 2, gainDb: -6 };
+
 describe("buildKey", () => {
-  it("changes when a stage or tag changes and not otherwise", () => {
+  it("changes when a stage, tag, channel, trim, duck, label or input stamp changes and not otherwise", () => {
     const a = track();
     const b = track();
-    expect(buildKey(a, "in.mp3", [], [])).toBe(buildKey(b, "in.mp3", [], []));
+    expect(key(a)).toBe(key(b));
     b.stages.chimeTrim = false;
-    expect(buildKey(a, "in.mp3", [], [])).not.toBe(buildKey(b, "in.mp3", [], []));
+    expect(key(a)).not.toBe(key(b));
     const c = track();
     c.tags.title = { value: "B", status: "confirmed" };
-    expect(buildKey(a, "in.mp3", [], [])).not.toBe(buildKey(c, "in.mp3", [], []));
-    expect(buildKey(a, "in.mp3", [], ["cover:1:1"])).not.toBe(buildKey(a, "in.mp3", [], ["cover:1:2"]));
+    expect(key(a)).not.toBe(key(c));
+    expect(key(a, ["cover:1:1"])).not.toBe(key(a, ["cover:1:2"]));
     const d = track();
     d.sourceUrl = "https://example.com/other";
-    expect(buildKey(a, "in.mp3", [], [])).not.toBe(buildKey(d, "in.mp3", [], []));
+    expect(key(a)).not.toBe(key(d));
+    const e = track();
+    e.versionLabel = "Live";
+    expect(key(a)).not.toBe(key(e));
+    const f = track();
+    f.channel = "Some Channel";
+    expect(key(a)).not.toBe(key(f));
+    expect(key(a, [], { ...noEdits, ducks: [duck] })).not.toBe(key(a));
+    expect(key(a, [], { ...noEdits, trim: { startSec: 0, endSec: 30 } })).not.toBe(key(a));
+    expect(key(a, [], noEdits, "in.mp3:1:2")).not.toBe(key(a));
   });
 
-  it("changes when the channel changes", () => {
+  it("takes the input stamp from its argument, not from the track's stored analysis", () => {
     const a = track();
     const b = track();
-    b.channel = "Some Channel";
-    expect(buildKey(a, "in.mp3", [], [])).not.toBe(buildKey(b, "in.mp3", [], []));
-    const c = track();
-    c.channel = "Other Channel";
-    expect(buildKey(b, "in.mp3", [], [])).not.toBe(buildKey(c, "in.mp3", [], []));
+    b.analysis = {
+      inputStamp: "other.mp3:9:9",
+      trimKey: "off",
+      trim: { startSec: 0, endSec: 60 },
+      integratedLufs: null,
+      truePeakDbtp: null,
+      events: [],
+      fingerprint: "analysis/x.f32",
+    };
+    expect(key(b)).toBe(key(a));
+  });
+
+  it("ignores review and revision changes", () => {
+    const a = track();
+    const b = track();
+    b.reviewedAt = "2026-12-06T10:00:00.000Z";
+    b.rev = 5;
+    expect(key(a)).toBe(key(b));
+  });
+
+  it("adds stage parts to the hash only when there are any", () => {
+    const a = track();
+    expect(buildKey(a, "in.mp3", [], [], STAMP, noEdits, {})).toBe(key(a));
+    const on = buildKey(a, "in.mp3", [], [], STAMP, noEdits, { example: { strength: 1 } });
+    expect(on).not.toBe(key(a));
+    expect(buildKey(a, "in.mp3", [], [], STAMP, noEdits, { example: { strength: 2 } })).not.toBe(on);
   });
 });
 

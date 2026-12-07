@@ -197,12 +197,28 @@ export function setFlag(track: Track, flag: string, on: boolean): void {
   if (!on && has) track.flags = track.flags.filter((f) => f !== flag);
 }
 
-/** `stamps` fingerprint the files a build reads (input, cover, templates) so edits to them force a rebuild. */
+/** What processing stages add to a build's key, by stage name; a stage that is off adds nothing. */
+export type StageKeyParts = Readonly<Record<string, unknown>>;
+
+/** What a build cuts and shapes: the trim it applies, chime or user, and the ducks inside that trim. */
+export interface KeyEdits {
+  trim: Trim;
+  ducks: readonly Duck[];
+}
+
+/**
+ * `stamps` fingerprint the files a build reads (input, cover, templates) so edits to them force a rebuild.
+ * `analysisStamp` is the input stamp of the analysis the build uses. Edits that change nothing in the
+ * output add nothing, so ignoring an event or a duck outside the trim keeps the key.
+ */
 export function buildKey(
   track: Track,
   inputPath: string,
   templates: readonly string[],
   stamps: readonly string[],
+  analysisStamp: string,
+  applied: KeyEdits,
+  stages: StageKeyParts = {},
 ): string {
   const values = Object.fromEntries(TAG_KEYS.map((key) => [key, track.tags[key]?.value]));
   return createHash("sha256")
@@ -214,8 +230,12 @@ export function buildKey(
         values,
         track.channel,
         track.sourceUrl,
+        track.versionLabel ?? null,
+        applied,
+        analysisStamp,
         templates.toSorted(),
         stamps.toSorted(),
+        ...(Object.keys(stages).length === 0 ? [] : [stages]),
       ]),
     )
     .digest("hex")

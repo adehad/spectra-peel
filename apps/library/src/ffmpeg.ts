@@ -1,16 +1,20 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { rename, rm } from "node:fs/promises";
 import { basename, extname } from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { LoudnessMeter, type LoudnessResult } from "@spectra-peel/engine";
 import { FFMPEG, FFPROBE } from "./bins";
-import { writeTags } from "./tagger";
 
 export const COVER_SIZE = 600;
 export const OPUS_BITRATE = "160k";
 /** Rate for every decode the pipeline meters or processes. */
 export const PCM_RATE = 48_000;
 const FADE_SEC = 0.03;
+const OPUS_ARGS = ["-c:a", "libopus", "-b:a", OPUS_BITRATE, "-vbr", "on", "-f", "opus"];
+
+/** Changes a block of decoded samples in place; `firstFrame` counts from the trim start. */
+export type PcmStage = (planes: Float32Array[], firstFrame: number) => void;
 
 export interface AudioInfo {
   codec: string;
@@ -135,6 +139,59 @@ export async function probe(path: string): Promise<Probe> {
   };
 }
 
+function pcmArgs(path: string, trim: Trim, channels: number, rate: number): string[] {
+  return [
+    "-v",
+    "error",
+    "-ss",
+    String(trim.startSec),
+    ...(Number.isFinite(trim.endSec) ? ["-to", String(trim.endSec)] : []),
+    "-i",
+    path,
+    "-vn",
+    "-f",
+    "f32le",
+    "-ac",
+    String(channels),
+    "-ar",
+    String(rate),
+    "-",
+  ];
+}
+
+function deinterleave(interleaved: Float32Array, channels: number): Float32Array[] {
+  const frames = interleaved.length / channels;
+  const planes = Array.from({ length: channels }, () => new Float32Array(frames));
+  for (let i = 0; i < frames; i++) {
+    for (let c = 0; c < channels; c++) planes[c]![i] = interleaved[i * channels + c]!;
+  }
+  return planes;
+}
+
+function interleave(planes: readonly Float32Array[], channels: number): Float32Array {
+  const frames = planes[0]?.length ?? 0;
+  const out = new Float32Array(frames * channels);
+  for (let i = 0; i < frames; i++) {
+    for (let c = 0; c < channels; c++) out[i * channels + c] = planes[c]?.[i] ?? 0;
+  }
+  return out;
+}
+
+/** Splits a byte stream into whole frames, keeping a partial frame for the next chunk. */
+function frameSplitter(channels: number): (chunk: Buffer) => Float32Array[] {
+  const frameBytes = 4 * channels;
+  let carry = Buffer.alloc(0);
+  return (chunk) => {
+    const bytes = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
+    const usable = bytes.length - (bytes.length % frameBytes);
+    carry = Buffer.from(bytes.subarray(usable));
+    return deinterleave(
+      new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + usable)),
+      channels,
+    );
+  };
+}
+
 export async function streamPcm(
   path: string,
   trim: Trim,
@@ -142,41 +199,11 @@ export async function streamPcm(
   rate: number,
   onPlanes: (planes: Float32Array[]) => void,
 ): Promise<void> {
-  const frameBytes = 4 * channels;
-  let carry = Buffer.alloc(0);
-  await run(
-    FFMPEG,
-    [
-      "-v",
-      "error",
-      "-ss",
-      String(trim.startSec),
-      ...(Number.isFinite(trim.endSec) ? ["-to", String(trim.endSec)] : []),
-      "-i",
-      path,
-      "-vn",
-      "-f",
-      "f32le",
-      "-ac",
-      String(channels),
-      "-ar",
-      String(rate),
-      "-",
-    ],
-    (chunk) => {
-      const bytes = carry.length > 0 ? Buffer.concat([carry, chunk]) : chunk;
-      const usable = bytes.length - (bytes.length % frameBytes);
-      carry = Buffer.from(bytes.subarray(usable));
-      const interleaved = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + usable));
-      const frames = interleaved.length / channels;
-      if (frames === 0) return;
-      const planes = Array.from({ length: channels }, () => new Float32Array(frames));
-      for (let i = 0; i < frames; i++) {
-        for (let c = 0; c < channels; c++) planes[c]![i] = interleaved[i * channels + c]!;
-      }
-      onPlanes(planes);
-    },
-  );
+  const split = frameSplitter(channels);
+  await run(FFMPEG, pcmArgs(path, trim, channels, rate), (chunk) => {
+    const planes = split(chunk);
+    if ((planes[0]?.length ?? 0) > 0) onPlanes(planes);
+  });
 }
 
 export async function decodeMono(
@@ -198,9 +225,14 @@ export async function decodeMono(
   return out;
 }
 
-export async function measureLoudness(path: string, trim: Trim): Promise<LoudnessResult> {
+export async function measureLoudness(path: string, trim: Trim, stage?: PcmStage): Promise<LoudnessResult> {
   const meter = new LoudnessMeter(PCM_RATE, 2);
-  await streamPcm(path, trim, 2, PCM_RATE, (planes) => meter.push(planes));
+  let frame = 0;
+  await streamPcm(path, trim, 2, PCM_RATE, (planes) => {
+    stage?.(planes, frame);
+    frame += planes[0]?.length ?? 0;
+    meter.push(planes);
+  });
   return meter.result();
 }
 
@@ -230,6 +262,26 @@ export async function coverJpeg(path: string): Promise<Uint8Array | undefined> {
   }
 }
 
+function opusFilters(req: {
+  gainDb?: number | undefined;
+  limitDbfs?: number | undefined;
+  lengthSec: number;
+}): string {
+  return [
+    ...(req.gainDb === undefined ? [] : [`volume=${req.gainDb.toFixed(2)}dB`]),
+    ...(req.limitDbfs === undefined
+      ? []
+      : [`alimiter=limit=${(10 ** (req.limitDbfs / 20)).toFixed(4)}:level=0:attack=5:release=50:asc=1`]),
+    `afade=t=in:d=${FADE_SEC}`,
+    `afade=t=out:st=${Math.max(0, req.lengthSec - FADE_SEC).toFixed(3)}:d=${FADE_SEC}`,
+  ].join(",");
+}
+
+function requireOpus(path: string): void {
+  if (!path.endsWith(".opus")) throw new Error(`Opus output must end in .opus: ${path}`);
+}
+
+/** Writes `output` directly with no tags or pictures. */
 export async function encodeOpus(req: {
   input: string;
   output: string;
@@ -237,56 +289,141 @@ export async function encodeOpus(req: {
   gainDb: number;
   /** Peak limit in dBFS applied after the gain. alimiter works on sample peaks, not true peaks. */
   limitDbfs?: number;
-  tags: readonly (readonly [string, string])[];
-  cover?: Uint8Array;
 }): Promise<void> {
-  if (!req.output.endsWith(".opus")) throw new Error(`Opus output must end in .opus: ${req.output}`);
-  const length = req.trim.endSec - req.trim.startSec;
-  const filters = [
-    `volume=${req.gainDb.toFixed(2)}dB`,
-    ...(req.limitDbfs === undefined
-      ? []
-      : [`alimiter=limit=${(10 ** (req.limitDbfs / 20)).toFixed(4)}:level=0:attack=5:release=50:asc=1`]),
-    `afade=t=in:d=${FADE_SEC}`,
-    `afade=t=out:st=${Math.max(0, length - FADE_SEC).toFixed(3)}:d=${FADE_SEC}`,
-  ].join(",");
-  const part = req.output.replace(/\.opus$/, ".part.opus");
+  requireOpus(req.output);
+  const filters = opusFilters({
+    gainDb: req.gainDb,
+    limitDbfs: req.limitDbfs,
+    lengthSec: req.trim.endSec - req.trim.startSec,
+  });
+  await run(
+    FFMPEG,
+    [
+      "-v",
+      "error",
+      "-y",
+      "-ss",
+      String(req.trim.startSec),
+      "-to",
+      String(req.trim.endSec),
+      "-i",
+      req.input,
+      "-map",
+      "0:a:0",
+      "-map_metadata",
+      "-1",
+      "-map_chapters",
+      "-1",
+      "-af",
+      filters,
+      ...OPUS_ARGS,
+      req.output,
+    ],
+    () => undefined,
+  );
+}
+
+function exited(child: ChildProcess): Promise<void> {
+  let stderr = "";
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderr = (stderr + chunk.toString()).slice(-2000);
+  });
+  return new Promise((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => {
+      if (code === 0) resolve();
+      else reject(new ExitError(`ffmpeg exited with ${code}: ${stderr.trim()}`));
+    });
+  });
+}
+
+/**
+ * Decodes the trimmed input, lets `stage` change each block, and pipes the float samples into an encoder
+ * that applies the limiter, fades and Opus. Backpressure from the encoder pauses the decoder.
+ */
+export async function encodeOpusFromPcm(req: {
+  input: string;
+  output: string;
+  trim: Trim;
+  channels: number;
+  stage: PcmStage;
+  limitDbfs?: number;
+}): Promise<void> {
+  requireOpus(req.output);
+  const { channels } = req;
+  const decoder = spawn(FFMPEG, ["-nostdin", ...pcmArgs(req.input, req.trim, channels, PCM_RATE)], {
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const filters = opusFilters({ limitDbfs: req.limitDbfs, lengthSec: req.trim.endSec - req.trim.startSec });
+  const encoder = spawn(
+    FFMPEG,
+    [
+      "-v",
+      "error",
+      "-y",
+      "-f",
+      "f32le",
+      "-ar",
+      String(PCM_RATE),
+      "-ac",
+      String(channels),
+      "-i",
+      "pipe:0",
+      "-af",
+      filters,
+      ...OPUS_ARGS,
+      req.output,
+    ],
+    { stdio: ["pipe", "ignore", "pipe"] },
+  );
+  const decoderExit = exited(decoder);
+  const encoderExit = exited(encoder);
+  void decoderExit.catch(() => undefined);
+  void encoderExit.catch(() => undefined);
+  const split = frameSplitter(channels);
+  let frame = 0;
+  let stageError: Error | undefined;
+  const transform = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      try {
+        const planes = split(chunk);
+        const frames = planes[0]?.length ?? 0;
+        if (frames === 0) {
+          callback();
+          return;
+        }
+        req.stage(planes, frame);
+        frame += frames;
+        callback(null, Buffer.from(interleave(planes, channels).buffer));
+      } catch (error) {
+        stageError = error instanceof Error ? error : new Error(String(error));
+        callback(stageError);
+      }
+    },
+  });
   try {
-    await run(
-      FFMPEG,
-      [
-        "-v",
-        "error",
-        "-y",
-        "-ss",
-        String(req.trim.startSec),
-        "-to",
-        String(req.trim.endSec),
-        "-i",
-        req.input,
-        "-map",
-        "0:a:0",
-        "-map_metadata",
-        "-1",
-        "-map_chapters",
-        "-1",
-        "-af",
-        filters,
-        "-c:a",
-        "libopus",
-        "-b:a",
-        OPUS_BITRATE,
-        "-vbr",
-        "on",
-        "-f",
-        "opus",
-        part,
-      ],
-      () => undefined,
-    );
-    writeTags(part, req.tags, req.cover);
-    await rename(part, req.output);
-  } finally {
-    await rm(part, { force: true }).catch(() => undefined);
+    await pipeline(decoder.stdout, transform, encoder.stdin);
+    await Promise.all([decoderExit, encoderExit]);
+  } catch (error) {
+    decoder.kill();
+    const failure =
+      stageError ?? (error instanceof ExitError ? error : await encoderFailure(encoderExit, error));
+    encoder.kill();
+    // Windows keeps the input and the output locked until each process has exited.
+    await Promise.allSettled([decoderExit, encoderExit]);
+    throw failure;
+  }
+}
+
+/**
+ * A pipe error into the encoder (EPIPE, premature close) means the encoder exited first. Its stdin is
+ * already closed, so its exit is imminent, and its exit error carries the stderr that says why.
+ */
+async function encoderFailure(encoderExit: Promise<void>, pipeError: unknown): Promise<unknown> {
+  try {
+    await encoderExit;
+    return pipeError;
+  } catch (exitError) {
+    return exitError instanceof ExitError ? exitError : pipeError;
   }
 }

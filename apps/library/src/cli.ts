@@ -207,7 +207,7 @@ async function main(): Promise<void> {
         for (const name of templates.skipped)
           console.warn(`warning: template ${name} is corrupt and was skipped`);
         const todo = selectTracks(m);
-        const ctx: BuildContext = { manifest: m, paths, templates };
+        const ctx: BuildContext = { manifest: m, paths, templates, log: (line) => console.warn(line) };
         let done = 0;
         let failures = 0;
         await pool(todo, jobs, async (t) => {
