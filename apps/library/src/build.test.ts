@@ -1,17 +1,19 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
 import {
   LOUDNESS_TARGET,
+  analyseTrack,
   MAX_LIMIT_DB,
   buildTrack,
   coversDir,
   foldersOverlap,
   libraryDir,
   loudnessPlan,
+  templatesDir,
   pool,
   pruneStale,
   vorbisTags,
@@ -146,7 +148,75 @@ async function freshTrack(raw: string): Promise<Track> {
 const isolated = (name: string): Paths => ({ raw: paths.raw, out: join(root, name) });
 const fileFor = (p: Paths, track: Track): string => join(libraryDir(p), track.result?.output ?? "");
 
+const touch = (path: string, seconds: number): void => utimesSync(path, seconds, seconds);
+
+describe("analyseTrack", () => {
+  it("reanalyses only when the input, the template set or the chime stage changed", async () => {
+    tone("Dhikr/A/01 Trigger.mp3", "sine=frequency=500:duration=4", ["-c:a", "libmp3lame"]);
+    const p = isolated("out-triggers");
+    const track = await freshTrack("Dhikr/A/01 Trigger.mp3");
+    const templates = { ...noTemplates, names: ["chime"] };
+    mkdirSync(templatesDir(p), { recursive: true });
+    writeFileSync(join(templatesDir(p), "chime.f32"), new Float32Array(4));
+    const first = await analyseTrack(track, p, templates);
+    expect(await analyseTrack(track, p, templates)).toBe(first);
+
+    touch(join(paths.raw, track.raw), 1_000_000);
+    const afterInput = await analyseTrack(track, p, templates);
+    expect(afterInput).not.toBe(first);
+    expect(afterInput.inputStamp).not.toBe(first.inputStamp);
+
+    touch(join(templatesDir(p), "chime.f32"), 1_000_000);
+    const afterTemplates = await analyseTrack(track, p, templates);
+    expect(afterTemplates).not.toBe(afterInput);
+
+    track.stages.chimeTrim = false;
+    const afterStage = await analyseTrack(track, p, templates);
+    expect(afterStage).not.toBe(afterTemplates);
+    expect(afterStage.trimKey).toBe("off");
+    expect(await analyseTrack(track, p, templates, true)).not.toBe(afterStage);
+  });
+
+  it("rejects an input without audio and keeps the stored analysis", async () => {
+    const file = join(paths.raw, "Dhikr/A/Video.mp4");
+    execFileSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=2", file]);
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const p = isolated("out-noaudio");
+    const first = await analyseTrack(track, p, noTemplates);
+    track.raw = "Dhikr/A/Video.mp4";
+    await expect(analyseTrack(track, p, noTemplates)).rejects.toThrow("does not contain any stream");
+    expect(track.analysis).toBe(first);
+  });
+
+  it("keeps the stored analysis and leaves no temporary files when writing fails", async () => {
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const p = isolated("out-failing");
+    const first = await analyseTrack(track, p, noTemplates);
+    const fingerprint = join(p.out, first.fingerprint);
+    rmSync(fingerprint);
+    mkdirSync(fingerprint);
+    await expect(analyseTrack(track, p, noTemplates, true)).rejects.toThrow(
+      /EPERM|EISDIR|EEXIST|ENOTEMPTY|EACCES/,
+    );
+    expect(track.analysis).toBe(first);
+    expect(readdirSync(join(p.out, "analysis")).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  });
+});
+
 describe("buildTrack", { timeout: 150_000 }, () => {
+  it("analyses the input first and reuses the analysis while nothing changes", async () => {
+    const p = isolated("out-analysis");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    const first = track.analysis;
+    expect(first?.inputStamp).toContain("01 One.mp3");
+    expect(track.result?.trim).toEqual(first?.trim);
+    expect(existsSync(join(p.out, first?.fingerprint ?? "missing"))).toBe(true);
+    await buildTrack(track, ctx(m, p), true);
+    expect(track.analysis).toBe(first);
+  });
+
   it("encodes to the layout path at the loudness target, then skips an unchanged rebuild", async () => {
     const track = await freshTrack("Dhikr/B/01 One.mp3");
     const m = newManifest([track]);

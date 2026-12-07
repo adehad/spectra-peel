@@ -2,6 +2,7 @@ import { access, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import {
+  analyseTrack,
   binDir,
   buildTrack,
   foldersOverlap,
@@ -24,7 +25,7 @@ import { exportRows, foldTitles, importRows } from "./tagsio";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
-  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, build, status";
+  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, build, status";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -174,6 +175,28 @@ async function main(): Promise<void> {
         console.log(`updated ${updated}, ${unknown.length} unknown ids, ${rejected.length} rejected fields`);
         for (const id of unknown) console.error(`unknown id ${id}`);
         for (const r of rejected) console.error(`rejected ${r.id} ${r.key}: ${r.reason}`);
+      });
+    }
+    case "analyse": {
+      const jobs = jobCount();
+      return withManifest(async (m, save) => {
+        const templates = await loadTemplates(templatesDir(paths));
+        const todo = selectTracks(m);
+        let done = 0;
+        let failures = 0;
+        await pool(todo, jobs, async (t) => {
+          try {
+            const before = t.analysis;
+            const analysis = await analyseTrack(t, paths, templates, values.force);
+            const outcome = analysis === before ? "unchanged" : "analysed";
+            console.log(`[${++done}/${todo.length}] ${outcome}, ${analysis.events.length} events ${t.raw}`);
+          } catch (error) {
+            failures++;
+            console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${message(error)}`);
+          }
+          await save();
+        });
+        if (failures > 0) process.exitCode = 1;
       });
     }
     case "build": {

@@ -15,6 +15,8 @@ export const TAIL_MIN_OVERLAP = 0.5;
 const EPSILON = 1e-9;
 const FRAME = 512;
 export const BANDS = 32;
+/** Raise this when a detector change can move a trim, so every stored analysis is redone. */
+export const CHIME_DETECTOR_VERSION = 1;
 
 const fft = new MixedFFT(FRAME);
 const hann = Float64Array.from({ length: FRAME }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / FRAME));

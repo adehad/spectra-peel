@@ -1,11 +1,13 @@
+import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join, relative as relativeTo, resolve, sep } from "node:path";
 import type { LoudnessResult } from "@spectra-peel/engine";
-import { detectTrim, type loadTemplates } from "./chime";
-import { coverJpeg, encodeOpus, measureLoudness, type Trim } from "./ffmpeg";
+import { analyseInput } from "./analyse";
+import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
+import { coverJpeg, encodeOpus, type Trim } from "./ffmpeg";
 import { allocatePath } from "./ledger";
-import { buildKey, setFlag, type Manifest, type Track } from "./manifest";
+import { buildKey, setFlag, type Analysis, type Manifest, type Track } from "./manifest";
 import { safeFileName } from "./names";
 
 export const LOUDNESS_TARGET = -16;
@@ -91,6 +93,14 @@ export function inputPath(track: Track, paths: Paths): string {
   return track.download?.status === "used" ? track.download.file : join(paths.raw, track.raw);
 }
 
+const inputDuration = (track: Track): number =>
+  track.download?.status === "used" ? track.download.durationSec : track.info.durationSec;
+
+const analysisLoudness = (analysis: Analysis): LoudnessResult => ({
+  integrated: analysis.integratedLufs ?? -Infinity,
+  truePeak: analysis.truePeakDbtp ?? -Infinity,
+});
+
 async function exists(path: string): Promise<boolean> {
   try {
     await access(path);
@@ -120,6 +130,51 @@ async function coverFile(track: Track, paths: Paths): Promise<string> {
   return join(paths.raw, track.raw);
 }
 
+async function trimKey(track: Track, paths: Paths, templates: LoadedTemplates): Promise<string> {
+  if (!track.stages.chimeTrim) return "off";
+  const stamps = await Promise.all(
+    templates.names.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
+  );
+  return createHash("sha256")
+    .update(JSON.stringify([CHIME_DETECTOR_VERSION, stamps]))
+    .digest("hex")
+    .slice(0, 16);
+}
+
+/** Reanalyses when the input, chime stage, detector or templates changed since the stored analysis. */
+export async function analyseTrack(
+  track: Track,
+  paths: Paths,
+  templates: LoadedTemplates,
+  force = false,
+  knownStamp?: string,
+): Promise<Analysis> {
+  const input = inputPath(track, paths);
+  const inputStamp = knownStamp ?? (await stamp(input));
+  const key = await trimKey(track, paths, templates);
+  const current = track.analysis;
+  if (!force && current !== undefined && current.inputStamp === inputStamp && current.trimKey === key) {
+    return current;
+  }
+  const durationSec = inputDuration(track);
+  const trim: Trim = track.stages.chimeTrim
+    ? await detectTrim(input, durationSec, templates.templates)
+    : { startSec: 0, endSec: durationSec };
+  const analysis = await analyseInput({
+    id: track.id,
+    input,
+    inputStamp,
+    durationSec,
+    trim,
+    trimKey: key,
+    outDir: paths.out,
+    targetLufs: LOUDNESS_TARGET,
+    ceilingDbtp: TRUE_PEAK_CEILING - ENCODE_HEADROOM_DB,
+  });
+  track.analysis = analysis;
+  return analysis;
+}
+
 function isInside(dir: string, path: string): boolean {
   return resolve(path).startsWith(resolve(dir) + sep);
 }
@@ -138,10 +193,12 @@ export async function buildTrack(
 ): Promise<"built" | "unchanged"> {
   const { manifest, paths, templates } = ctx;
   const input = inputPath(track, paths);
+  const inputStamp = await stamp(input);
+  const analysis = await analyseTrack(track, paths, templates, false, inputStamp);
   const coverSource = await coverFile(track, paths);
   const templateNames = track.stages.chimeTrim ? templates.names : [];
   const stamps = await Promise.all([
-    stamp(input),
+    Promise.resolve(inputStamp),
     stamp(coverSource),
     ...templateNames.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
   ]);
@@ -152,11 +209,8 @@ export async function buildTrack(
     return "unchanged";
   }
 
-  const duration = track.download?.status === "used" ? track.download.durationSec : track.info.durationSec;
-  const trim: Trim = track.stages.chimeTrim
-    ? await detectTrim(input, duration, templates.templates)
-    : { startSec: 0, endSec: duration };
-  const measured = await measureLoudness(input, trim);
+  const { trim } = analysis;
+  const measured = analysisLoudness(analysis);
   const silent = !Number.isFinite(measured.integrated);
   const plan: LoudnessPlan =
     track.stages.loudness && !silent ? loudnessPlan(measured) : { gainDb: 0, capped: false };

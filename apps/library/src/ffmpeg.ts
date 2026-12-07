@@ -8,6 +8,8 @@ import { writeTags } from "./tagger";
 
 export const COVER_SIZE = 600;
 export const OPUS_BITRATE = "160k";
+/** Rate for every decode the pipeline meters or processes. */
+export const PCM_RATE = 48_000;
 const FADE_SEC = 0.03;
 
 export interface AudioInfo {
@@ -149,8 +151,7 @@ export async function streamPcm(
       "error",
       "-ss",
       String(trim.startSec),
-      "-to",
-      String(trim.endSec),
+      ...(Number.isFinite(trim.endSec) ? ["-to", String(trim.endSec)] : []),
       "-i",
       path,
       "-vn",
@@ -198,8 +199,8 @@ export async function decodeMono(
 }
 
 export async function measureLoudness(path: string, trim: Trim): Promise<LoudnessResult> {
-  const meter = new LoudnessMeter(48_000, 2);
-  await streamPcm(path, trim, 2, 48_000, (planes) => meter.push(planes));
+  const meter = new LoudnessMeter(PCM_RATE, 2);
+  await streamPcm(path, trim, 2, PCM_RATE, (planes) => meter.push(planes));
   return meter.result();
 }
 
