@@ -20,6 +20,7 @@ import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { decodeMono } from "./ffmpeg";
 import {
+  loadMatches,
   matchesFile,
   matchTracks,
   nativeFeatures,
@@ -28,6 +29,7 @@ import {
   type FingerprintTrack,
   type MatchOptions,
 } from "./fingerprint";
+import { buildGroups, formatGroups } from "./groups";
 import { assignPaths } from "./ledger";
 import { acquireLock, withLock } from "./lock";
 import { loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
@@ -36,7 +38,8 @@ import { exportRows, foldTitles, importRows } from "./tagsio";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
-  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, build, status";
+  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
+  "groups, build, status";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -294,6 +297,16 @@ async function main(): Promise<void> {
         for (const removed of await pruneStale(m, paths)) console.log(`removed stale ${removed}`);
         if (failures > 0) process.exitCode = 1;
       });
+    }
+    case "groups": {
+      const m = await loadManifest(manifestPath);
+      const file = await loadMatches(matchesFile(paths.out));
+      const groups = buildGroups(m, file?.matches ?? []);
+      process.stdout.write(formatGroups(groups, m));
+      const same = groups.filter((g) => g.sameRecording).length;
+      const when = file === undefined ? "never fingerprinted; run fingerprint" : `fingerprinted ${file.at}`;
+      console.log(`${groups.length} groups, ${same} unresolved, ${when}`);
+      return;
     }
     case "status": {
       const m = await loadManifest(manifestPath);
