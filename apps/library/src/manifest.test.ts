@@ -168,6 +168,30 @@ describe("manifest migration", () => {
     expect(await loadManifest(path)).toEqual(loaded);
   });
 
+  it("drops the old suffix and duplicate flag but keeps the numbered path in the ledger", async () => {
+    const path = join(dir, "v1-suffix.json");
+    const result = {
+      output: "Dhikr/Singles/B (2).opus",
+      key: "k",
+      trim: { startSec: 0, endSec: 60 },
+      inputLufs: -20,
+      gainDb: 4,
+      capped: false,
+    };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        tracks: [v1Track("b2", { result, outputSuffix: 2, flags: ["duplicate", "limited"] })],
+      }),
+    );
+    const loaded = await loadManifest(path);
+    const [kept] = loaded.tracks;
+    expect(kept === undefined ? true : "outputSuffix" in kept).toBe(false);
+    expect(kept?.flags).toEqual(["limited"]);
+    expect(loaded.paths).toEqual({ "dhikr/singles/b (2).opus": "b2" });
+  });
+
   it("rejects an unknown version", async () => {
     const path = join(dir, "v3.json");
     await writeFile(path, JSON.stringify({ version: 3, tracks: [] }));

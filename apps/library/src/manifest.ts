@@ -126,8 +126,6 @@ export interface Track {
   tags: Tags;
   stages: Stages;
   result?: BuildResult;
-  /** 2, 3, ... when another track builds to the same path; only the file name changes. */
-  outputSuffix?: number;
   /** Bumped only when a user-owned field changes: tags, stages, edits, excluded, versionLabel, reviewedAt. */
   rev: number;
   excluded?: boolean;
@@ -228,7 +226,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-type StoredTrack = Omit<Track, "rev"> & { rev?: number };
+type StoredTrack = Omit<Track, "rev"> & { rev?: number; outputSuffix?: number };
 
 interface StoredManifest {
   version: 1 | 2;
@@ -265,9 +263,16 @@ function isStoredManifest(value: unknown): value is StoredManifest {
   return storedManifestProblem(value) === undefined;
 }
 
-/** Built outputs always seed the ledger, so a version 1 file keeps the names it already wrote. */
+/**
+ * Built outputs always seed the ledger, so a version 1 file keeps the names it already wrote, including
+ * numbered ones.
+ */
 function upgrade(stored: StoredManifest): Manifest {
-  const tracks: Track[] = stored.tracks.map((t) => ({ ...t, rev: t.rev ?? 0 }));
+  const tracks = stored.tracks.map((t): Track => {
+    const track: Track = { ...t, rev: t.rev ?? 0, flags: t.flags.filter((f) => f !== "duplicate") };
+    Reflect.deleteProperty(track, "outputSuffix");
+    return track;
+  });
   const paths: Record<string, string> = { ...stored.paths };
   for (const t of tracks) {
     if (t.result !== undefined) paths[t.result.output.toLowerCase()] ??= t.id;

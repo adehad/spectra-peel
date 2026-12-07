@@ -1,7 +1,6 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { trackBasePath, trackOutputPath } from "./build";
-import { bumpRev, mergeTags, TAG_KEYS, type Field, type Manifest, type Track } from "./manifest";
+import { bumpRev, mergeTags, TAG_KEYS, type Field, type Manifest } from "./manifest";
 import { plainLatin } from "./names";
 import { pickMeta, type VideoMeta } from "./ytdlp";
 
@@ -10,7 +9,6 @@ const IMPORTABLE_KEYS = TAG_KEYS.filter((key) => key !== "cover");
 const NUMERIC_KEYS = new Set<string>(["track", "year"]);
 const MIN_YEAR = 600;
 const MAX_YEAR = 2100;
-const DUPLICATE_FLAG = "duplicate";
 
 export interface Rejection {
   id: string;
@@ -142,58 +140,4 @@ export function importRows(
     }
   }
   return { updated, unknown, rejected };
-}
-
-/** Paths compare lower-cased because Windows file names are case-insensitive. */
-export function findCollisions(manifest: Manifest): string[][] {
-  const groups = new Map<string, string[]>();
-  for (const t of manifest.tracks) {
-    const path = trackOutputPath(t).toLowerCase();
-    groups.set(path, [...(groups.get(path) ?? []), t.id]);
-  }
-  return [...groups.values()].filter((ids) => ids.length > 1);
-}
-
-/**
- * Numbers tracks that share a base path (2, 3, ... in id order, the first stays plain) and flags them
- * `duplicate`; tracks that no longer collide lose both. Returns how many tracks changed.
- */
-export function assignOutputSuffixes(manifest: Manifest): number {
-  const groups = new Map<string, Track[]>();
-  for (const t of manifest.tracks) {
-    const key = trackBasePath(t).toLowerCase();
-    groups.set(key, [...(groups.get(key) ?? []), t]);
-  }
-  const wanted = new Map<Track, number | undefined>();
-  for (const members of groups.values()) {
-    const sorted = members.toSorted((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
-    for (const [index, t] of sorted.entries()) wanted.set(t, index === 0 ? undefined : index + 1);
-  }
-
-  // A suffixed name can equal another track's real title, e.g. "X (2)".
-  const taken = new Set<string>();
-  for (const t of manifest.tracks) if (wanted.get(t) === undefined) taken.add(trackBasePath(t).toLowerCase());
-  for (const t of manifest.tracks) {
-    let suffix = wanted.get(t);
-    if (suffix === undefined) continue;
-    while (taken.has(trackOutputPath({ ...t, outputSuffix: suffix }).toLowerCase())) suffix++;
-    taken.add(trackOutputPath({ ...t, outputSuffix: suffix }).toLowerCase());
-    wanted.set(t, suffix);
-  }
-
-  let changed = 0;
-  for (const t of manifest.tracks) {
-    const suffix = wanted.get(t);
-    const flagged = t.flags.includes(DUPLICATE_FLAG);
-    if (t.outputSuffix === suffix && flagged === (suffix !== undefined)) continue;
-    changed++;
-    if (suffix === undefined) {
-      delete t.outputSuffix;
-      t.flags = t.flags.filter((f) => f !== DUPLICATE_FLAG);
-    } else {
-      t.outputSuffix = suffix;
-      if (!flagged) t.flags = [...t.flags, DUPLICATE_FLAG];
-    }
-  }
-  return changed;
 }

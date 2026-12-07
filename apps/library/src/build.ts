@@ -4,8 +4,9 @@ import { dirname, join, relative as relativeTo, resolve, sep } from "node:path";
 import type { LoudnessResult } from "@spectra-peel/engine";
 import { detectTrim, type loadTemplates } from "./chime";
 import { coverJpeg, encodeOpus, measureLoudness, type Trim } from "./ffmpeg";
+import { allocatePath } from "./ledger";
 import { buildKey, setFlag, type Manifest, type Track } from "./manifest";
-import { outputPath, safeFileName } from "./names";
+import { safeFileName } from "./names";
 
 export const LOUDNESS_TARGET = -16;
 export const TRUE_PEAK_CEILING = -1;
@@ -49,6 +50,12 @@ export interface Paths {
 
 export type LoadedTemplates = Awaited<ReturnType<typeof loadTemplates>>;
 
+export interface BuildContext {
+  manifest: Manifest;
+  paths: Paths;
+  templates: LoadedTemplates;
+}
+
 export const libraryDir = (paths: Paths): string => join(paths.out, "library");
 export const sourcesDir = (paths: Paths): string => join(paths.out, "sources");
 export const templatesDir = (paths: Paths): string => join(paths.out, "templates");
@@ -78,23 +85,6 @@ export function vorbisTags(track: Track, outputLufs: number): [string, string][]
     add("REPLAYGAIN_TRACK_GAIN", `${(REPLAYGAIN_REFERENCE - outputLufs).toFixed(2)} dB`);
   }
   return out;
-}
-
-/** The output path ignoring `outputSuffix`. */
-export function trackBasePath(track: Track): string {
-  const t = track.tags;
-  return outputPath({
-    category: track.category,
-    title: t.title?.value ?? t.titleArabic?.value ?? track.id,
-    ...(t.collection === undefined ? {} : { collection: t.collection.value }),
-    ...(t.track === undefined ? {} : { track: t.track.value }),
-    ...(t.performer === undefined ? {} : { performer: t.performer.value }),
-  });
-}
-
-export function trackOutputPath(track: Track): string {
-  const base = trackBasePath(track);
-  return track.outputSuffix === undefined ? base : base.replace(/\.opus$/, ` (${track.outputSuffix}).opus`);
 }
 
 export function inputPath(track: Track, paths: Paths): string {
@@ -143,10 +133,10 @@ export function foldersOverlap(a: string, b: string): boolean {
 
 export async function buildTrack(
   track: Track,
-  paths: Paths,
-  templates: LoadedTemplates,
+  ctx: BuildContext,
   force = false,
 ): Promise<"built" | "unchanged"> {
+  const { manifest, paths, templates } = ctx;
   const input = inputPath(track, paths);
   const coverSource = await coverFile(track, paths);
   const templateNames = track.stages.chimeTrim ? templates.names : [];
@@ -156,7 +146,7 @@ export async function buildTrack(
     ...templateNames.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
   ]);
   const key = buildKey(track, input, templateNames, stamps);
-  const relative = trackOutputPath(track);
+  const relative = allocatePath(manifest, track);
   const output = join(libraryDir(paths), relative);
   if (!force && track.result?.key === key && track.result.output === relative && (await exists(output))) {
     return "unchanged";
@@ -199,7 +189,7 @@ export async function buildTrack(
 }
 
 /**
- * Removes `.opus` files under the library folder that no track's current output claims, then the
+ * Removes `.opus` files under the library folder that no kept track's current output claims, then the
  * folders left empty (reported with a trailing `/`).
  * Run after every build has finished: a renamed track's old path may be another track's new one,
  * and on a case-insensitive file system two spellings are the same file, so paths compare lower-cased.
@@ -208,7 +198,7 @@ export async function pruneStale(manifest: Manifest, paths: Paths): Promise<stri
   const dir = libraryDir(paths);
   const claimed = new Set(
     manifest.tracks.flatMap((t) =>
-      t.result === undefined ? [] : [resolve(dir, t.result.output).toLowerCase()],
+      t.result === undefined || t.excluded === true ? [] : [resolve(dir, t.result.output).toLowerCase()],
     ),
   );
   let entries: Dirent[];

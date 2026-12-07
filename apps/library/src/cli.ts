@@ -10,15 +10,17 @@ import {
   pruneStale,
   sourcesDir,
   templatesDir,
+  type BuildContext,
   type Paths,
 } from "./build";
 import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { decodeMono } from "./ffmpeg";
+import { assignPaths } from "./ledger";
 import { acquireLock, withLock } from "./lock";
 import { loadManifest, saveManifest, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
-import { assignOutputSuffixes, exportRows, findCollisions, foldTitles, importRows } from "./tagsio";
+import { exportRows, foldTitles, importRows } from "./tagsio";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
@@ -55,6 +57,18 @@ function seconds(label: string, text: string): number {
   const n = Number(text);
   if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be a number of seconds, got ${text}`);
   return n;
+}
+
+const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+/** `--id` picks one track, which must not be dropped; otherwise every track that is not dropped. */
+function selectTracks(m: Manifest): Track[] {
+  const id = values.id;
+  if (id === undefined) return m.tracks.filter((t) => t.excluded !== true);
+  const chosen = m.tracks.find((t) => t.id === id);
+  if (chosen === undefined) throw new Error(`no track with id ${id}`);
+  if (chosen.excluded === true) throw new Error(`track ${id} is dropped`);
+  return [chosen];
 }
 
 async function withManifest(work: (m: Manifest, save: () => Promise<void>) => Promise<void>): Promise<void> {
@@ -165,30 +179,23 @@ async function main(): Promise<void> {
     case "build": {
       const jobs = jobCount();
       return withManifest(async (m, save) => {
-        const numbered = assignOutputSuffixes(m);
-        await save();
-        console.log(`${numbered} duplicates numbered`);
-        const collisions = findCollisions(m);
-        if (collisions.length > 0) {
-          for (const ids of collisions) console.error(`output path clash: ${ids.join(", ")}`);
-          throw new Error(`${collisions.length} output path clashes; fix the tags and re-run`);
-        }
+        assignPaths(m);
         const templates = await loadTemplates(templatesDir(paths));
         for (const name of templates.skipped)
           console.warn(`warning: template ${name} is corrupt and was skipped`);
-        const todo = values.id === undefined ? m.tracks : m.tracks.filter((t) => t.id === values.id);
-        if (values.id !== undefined && todo.length === 0) throw new Error(`no track with id ${values.id}`);
+        const todo = selectTracks(m);
+        const ctx: BuildContext = { manifest: m, paths, templates };
         let done = 0;
         let failures = 0;
         await pool(todo, jobs, async (t) => {
           try {
-            const outcome = await buildTrack(t, paths, templates, values.force);
+            const outcome = await buildTrack(t, ctx, values.force);
+            delete t.buildError;
             console.log(`[${++done}/${todo.length}] ${outcome} ${t.result?.output ?? t.raw}`);
           } catch (error) {
             failures++;
-            console.error(
-              `[${++done}/${todo.length}] failed ${t.raw}: ${error instanceof Error ? error.message : String(error)}`,
-            );
+            t.buildError = message(error);
+            console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${t.buildError}`);
           }
           await save();
         });

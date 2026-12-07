@@ -2,9 +2,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
-import { trackOutputPath } from "./build";
 import { DEFAULT_STAGES, newManifest, type Manifest, type Track } from "./manifest";
-import { assignOutputSuffixes, exportRows, findCollisions, foldTitles, importRows } from "./tagsio";
+import { exportRows, foldTitles, importRows } from "./tagsio";
 import { removeTemp } from "./testing/temp";
 
 const track = (id: string, title: string, status: "source" | "confirmed" = "source"): Track => ({
@@ -172,50 +171,5 @@ describe("importRows", () => {
   it("rejects a row without an id", () => {
     const m: Manifest = newManifest([]);
     expect(() => importRows(m, `{"tags":{}}`)).toThrow(/line 1/);
-  });
-});
-
-describe("findCollisions", () => {
-  it("groups tracks that would build to the same path", () => {
-    const m: Manifest = newManifest([track("a", "Nasiri"), track("b", "Nasiri"), track("c", "Other")]);
-    expect(findCollisions(m)).toEqual([["a", "b"]]);
-  });
-});
-
-const paths = (m: Manifest) => m.tracks.map(trackOutputPath);
-
-describe("assignOutputSuffixes", () => {
-  it("numbers the second of two identical tracks and flags it", () => {
-    const m: Manifest = newManifest([track("a", "Nasiri"), track("b", "Nasiri")]);
-    expect(assignOutputSuffixes(m)).toBe(1);
-    expect(paths(m)).toEqual([
-      "Dhikr/Singles/Nasiri - Al-Maqasid.opus",
-      "Dhikr/Singles/Nasiri - Al-Maqasid (2).opus",
-    ]);
-    expect(m.tracks[0]?.flags).toEqual([]);
-    expect(m.tracks[1]?.flags).toEqual(["duplicate"]);
-    expect(assignOutputSuffixes(m)).toBe(0);
-  });
-
-  it("numbers three tracks 2 and 3 in id order", () => {
-    const m: Manifest = newManifest([track("c", "N"), track("a", "N"), track("b", "N")]);
-    assignOutputSuffixes(m);
-    expect(m.tracks.map((t) => t.outputSuffix)).toEqual([3, undefined, 2]);
-  });
-
-  it("clears the suffix and flag once the tags diverge", () => {
-    const m: Manifest = newManifest([track("a", "N"), track("b", "N")]);
-    assignOutputSuffixes(m);
-    m.tracks[1]!.tags.title = { value: "Other", status: "confirmed" };
-    expect(assignOutputSuffixes(m)).toBe(1);
-    expect(m.tracks[1]?.outputSuffix).toBeUndefined();
-    expect(m.tracks[1]?.flags).toEqual([]);
-  });
-
-  it("keeps names unique when a real title already looks like a suffix", () => {
-    const m: Manifest = newManifest([track("a", "X (2)"), track("b", "X"), track("c", "X")]);
-    assignOutputSuffixes(m);
-    expect(new Set(paths(m).map((p) => p.toLowerCase())).size).toBe(3);
-    expect(findCollisions(m)).toEqual([]);
   });
 });

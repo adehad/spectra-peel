@@ -14,8 +14,8 @@ import {
   loudnessPlan,
   pool,
   pruneStale,
-  trackOutputPath,
   vorbisTags,
+  type BuildContext,
   type Paths,
 } from "./build";
 import { measureLoudness, probe } from "./ffmpeg";
@@ -88,20 +88,6 @@ describe("loudnessPlan", () => {
   });
 });
 
-describe("trackOutputPath", () => {
-  it("puts the suffix before the extension in a collection", () => {
-    expect(trackOutputPath({ ...base(), outputSuffix: 2 })).toMatch(/\/07 - Bi F.+ \(2\)\.opus$/);
-  });
-
-  it("puts the suffix before the extension in Singles", () => {
-    const t = base();
-    delete t.tags.collection;
-    delete t.tags.track;
-    t.tags.performer = { value: "Al-Maqasid", status: "source" };
-    expect(trackOutputPath({ ...t, outputSuffix: 2 })).toMatch(/\/Singles\/.+ - Al-Maqasid \(2\)\.opus$/);
-  });
-});
-
 describe("pool", () => {
   it("runs every item with at most the requested concurrency", async () => {
     let active = 0;
@@ -122,26 +108,34 @@ describe("pool", () => {
 const root = mkdtempSync(join(tmpdir(), "library-build-"));
 const paths = { raw: join(root, "raw"), out: join(root, "out") };
 
+function tone(relative: string, source: string, extra: readonly string[] = []): void {
+  const file = join(paths.raw, relative);
+  mkdirSync(join(file, ".."), { recursive: true });
+  execFileSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", source, ...extra, file]);
+}
+
 beforeAll(() => {
-  mkdirSync(join(paths.raw, "Dhikr", "B"), { recursive: true });
-  execFileSync(FFMPEG, [
-    "-v",
-    "error",
-    "-f",
-    "lavfi",
-    "-i",
-    "sine=frequency=500:duration=8",
+  tone("Dhikr/B/01 One.mp3", "sine=frequency=500:duration=8", [
     "-af",
     "volume=-26dB",
     "-c:a",
     "libmp3lame",
     "-b:a",
     "96k",
-    join(paths.raw, "Dhikr", "B", "01 One.mp3"),
   ]);
+  tone("Dhikr/W/01 Two.mp3", "sine=frequency=300:duration=3", ["-c:a", "libmp3lame"]);
+});
+
+afterAll(async () => {
+  await removeTemp(root);
 });
 
 const noTemplates = { names: [], pcm: [], templates: [], skipped: [] };
+const ctx = (manifest: Manifest, p: Paths = paths): BuildContext => ({
+  manifest,
+  paths: p,
+  templates: noTemplates,
+});
 
 async function freshTrack(raw: string): Promise<Track> {
   const track = initialTrack(raw, await probe(join(paths.raw, raw)));
@@ -149,90 +143,59 @@ async function freshTrack(raw: string): Promise<Track> {
   return track;
 }
 
-afterAll(async () => {
-  await removeTemp(root);
-});
+const isolated = (name: string): Paths => ({ raw: paths.raw, out: join(root, name) });
+const fileFor = (p: Paths, track: Track): string => join(libraryDir(p), track.result?.output ?? "");
 
 describe("buildTrack", { timeout: 150_000 }, () => {
   it("encodes to the layout path at the loudness target, then skips an unchanged rebuild", async () => {
-    const rawFile = join(paths.raw, "Dhikr", "B", "01 One.mp3");
-    const track = initialTrack("Dhikr/B/01 One.mp3", await probe(rawFile));
-    track.tags.track = { value: 1, status: "source" };
-    const templates = { names: [], pcm: [], templates: [], skipped: [] };
-    expect(await buildTrack(track, paths, templates)).toBe("built");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const m = newManifest([track]);
+    expect(await buildTrack(track, ctx(m))).toBe("built");
     expect(track.result?.output).toBe("Dhikr/B/01 - One.opus");
     const out = join(paths.out, "library", "Dhikr", "B", "01 - One.opus");
     const measured = await measureLoudness(out, { startSec: 0, endSec: 8 });
     expect(measured.integrated).toBeGreaterThan(LOUDNESS_TARGET - 1);
     expect(measured.integrated).toBeLessThan(LOUDNESS_TARGET + 1);
-    expect(await buildTrack(track, paths, templates)).toBe("unchanged");
+    expect(await buildTrack(track, ctx(m))).toBe("unchanged");
   });
 
   it("limits a single loud click so a quiet track still reaches the target under the true-peak ceiling", async () => {
-    mkdirSync(join(paths.raw, "Dhikr", "P"), { recursive: true });
-    execFileSync(FFMPEG, [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      "aevalsrc='0.05*sin(2*PI*500*t)+if(between(t,4,4.0005),0.3,0)':s=48000:d=8",
-      join(paths.raw, "Dhikr", "P", "01 Peaky.wav"),
-    ]);
+    tone("Dhikr/P/01 Peaky.wav", "aevalsrc='0.05*sin(2*PI*500*t)+if(between(t,4,4.0005),0.3,0)':s=48000:d=8");
     const track = await freshTrack("Dhikr/P/01 Peaky.wav");
-    expect(await buildTrack(track, paths, noTemplates)).toBe("built");
+    expect(await buildTrack(track, ctx(newManifest([track])))).toBe("built");
     expect(track.flags).toContain("limited");
     expect(track.flags).not.toContain("loudness-capped");
-    const out = join(paths.out, "library", track.result?.output ?? "");
-    const measured = await measureLoudness(out, { startSec: 0, endSec: 8 });
+    const measured = await measureLoudness(fileFor(paths, track), { startSec: 0, endSec: 8 });
     expect(measured.integrated).toBeGreaterThan(LOUDNESS_TARGET - 1);
     expect(measured.integrated).toBeLessThan(LOUDNESS_TARGET + 1);
     expect(measured.truePeak).toBeLessThanOrEqual(-1);
   });
 
   it("flags silent input and writes no gain tags or non-finite loudness", async () => {
-    mkdirSync(join(paths.raw, "Dhikr", "S"), { recursive: true });
-    execFileSync(FFMPEG, [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      "anullsrc=r=44100:cl=stereo",
+    tone("Dhikr/S/01 Silent.mp3", "anullsrc=r=44100:cl=stereo", [
       "-t",
       "5",
       "-c:a",
       "libmp3lame",
       "-b:a",
       "96k",
-      join(paths.raw, "Dhikr", "S", "01 Silent.mp3"),
     ]);
     const track = await freshTrack("Dhikr/S/01 Silent.mp3");
-    expect(await buildTrack(track, paths, noTemplates)).toBe("built");
+    expect(await buildTrack(track, ctx(newManifest([track])))).toBe("built");
     expect(track.flags).toContain("silent");
     expect(track.flags).not.toContain("loudness-capped");
     expect(track.result?.inputLufs).toBeNull();
-    const written = (await probe(join(paths.out, "library", track.result?.output ?? ""))).tags;
+    const written = (await probe(fileFor(paths, track))).tags;
     expect(written["r128_track_gain"]).toBeUndefined();
     expect(written["replaygain_track_gain"]).toBeUndefined();
     expect(track.result?.gainDb).toBe(0);
   });
 
   it("rebuilds when the collection cover file changes", async () => {
-    mkdirSync(join(paths.raw, "Dhikr", "C"), { recursive: true });
-    execFileSync(FFMPEG, [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      "sine=frequency=400:duration=3",
-      "-c:a",
-      "libmp3lame",
-      join(paths.raw, "Dhikr", "C", "01 Cov.mp3"),
-    ]);
+    tone("Dhikr/C/01 Cov.mp3", "sine=frequency=400:duration=3", ["-c:a", "libmp3lame"]);
     const track = await freshTrack("Dhikr/C/01 Cov.mp3");
     track.tags.collection = { value: "Covered", status: "confirmed" };
+    const m = newManifest([track]);
     mkdirSync(coversDir(paths), { recursive: true });
     const cover = join(coversDir(paths), "Covered.jpg");
     const makeCover = (source: string): void => {
@@ -250,12 +213,12 @@ describe("buildTrack", { timeout: 150_000 }, () => {
       ]);
     };
     makeCover("testsrc");
-    expect(await buildTrack(track, paths, noTemplates)).toBe("built");
-    expect(await buildTrack(track, paths, noTemplates)).toBe("unchanged");
+    expect(await buildTrack(track, ctx(m))).toBe("built");
+    expect(await buildTrack(track, ctx(m))).toBe("unchanged");
     makeCover("testsrc2");
     const later = new Date(Date.now() + 60_000);
     utimesSync(cover, later, later);
-    expect(await buildTrack(track, paths, noTemplates)).toBe("built");
+    expect(await buildTrack(track, ctx(m))).toBe("built");
   });
 
   it("never prunes a file that resolves outside the library folder", async () => {
@@ -271,55 +234,60 @@ describe("buildTrack", { timeout: 150_000 }, () => {
       gainDb: 0,
       capped: false,
     };
-    expect(await buildTrack(track, paths, noTemplates)).toBe("built");
-    await pruneStale(newManifest([track]), paths);
+    const m = newManifest([track]);
+    expect(await buildTrack(track, ctx(m))).toBe("built");
+    await pruneStale(m, paths);
     expect(existsSync(outside)).toBe(true);
   });
 });
-
-const isolated = (name: string): Paths => ({
-  raw: paths.raw,
-  out: join(root, name),
-});
-const fileFor = (p: Paths, track: Track): string => join(libraryDir(p), track.result?.output ?? "");
 
 describe("pruneStale", () => {
   it("keeps the output after a case-only title change", async () => {
     const p = isolated("out-case");
     const track = await freshTrack("Dhikr/B/01 One.mp3");
     track.tags.title = { value: "Foo", status: "confirmed" };
-    await buildTrack(track, p, noTemplates);
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
     track.tags.title = { value: "foo", status: "confirmed" };
-    expect(await buildTrack(track, p, noTemplates)).toBe("built");
-    await pruneStale(newManifest([track]), p);
+    expect(await buildTrack(track, ctx(m, p))).toBe("built");
+    await pruneStale(m, p);
     expect(existsSync(fileFor(p, track))).toBe(true);
   });
 
-  it("keeps both outputs when two tracks swap paths", async () => {
-    const p = isolated("out-swap");
-    mkdirSync(join(paths.raw, "Dhikr", "W"), { recursive: true });
-    execFileSync(FFMPEG, [
-      "-v",
-      "error",
-      "-f",
-      "lavfi",
-      "-i",
-      "sine=frequency=300:duration=3",
-      "-c:a",
-      "libmp3lame",
-      join(paths.raw, "Dhikr", "W", "01 Two.mp3"),
-    ]);
+  it("never lets another track take a retitled track's old path", async () => {
+    const p = isolated("out-retitle");
     const a = await freshTrack("Dhikr/B/01 One.mp3");
     const b = await freshTrack("Dhikr/W/01 Two.mp3");
     for (const t of [a, b]) delete t.tags.collection;
     a.tags.title = { value: "Alpha", status: "confirmed" };
     b.tags.title = { value: "Beta", status: "confirmed" };
-    await Promise.all([buildTrack(a, p, noTemplates), buildTrack(b, p, noTemplates)]);
+    const m = newManifest([a, b]);
+    await buildTrack(a, ctx(m, p));
+    await buildTrack(b, ctx(m, p));
     a.tags.title = { value: "Beta", status: "confirmed" };
     b.tags.title = { value: "Alpha", status: "confirmed" };
-    await Promise.all([buildTrack(a, p, noTemplates), buildTrack(b, p, noTemplates)]);
-    expect(await pruneStale(newManifest([a, b]), p)).toEqual([]);
-    expect(existsSync(fileFor(p, a))).toBe(true);
+    await buildTrack(a, ctx(m, p));
+    await buildTrack(b, ctx(m, p));
+    expect(a.result?.output).toBe("Dhikr/Singles/Beta (2).opus");
+    expect(b.result?.output).toBe("Dhikr/Singles/Alpha (2).opus");
+    expect((await pruneStale(m, p)).toSorted()).toEqual([
+      "Dhikr/Singles/Alpha.opus",
+      "Dhikr/Singles/Beta.opus",
+    ]);
+  });
+
+  it("removes a dropped track's output and keeps the others", async () => {
+    const p = isolated("out-drop");
+    const a = await freshTrack("Dhikr/B/01 One.mp3");
+    const b = await freshTrack("Dhikr/W/01 Two.mp3");
+    for (const t of [a, b]) delete t.tags.collection;
+    a.tags.title = { value: "Alpha", status: "confirmed" };
+    b.tags.title = { value: "Beta", status: "confirmed" };
+    const m = newManifest([a, b]);
+    await buildTrack(a, ctx(m, p));
+    await buildTrack(b, ctx(m, p));
+    a.excluded = true;
+    expect(await pruneStale(m, p)).toEqual(["Dhikr/Singles/Alpha.opus"]);
     expect(existsSync(fileFor(p, b))).toBe(true);
   });
 
@@ -331,8 +299,7 @@ describe("pruneStale", () => {
     writeFileSync(join(dir, "notes.txt"), "keep");
     mkdirSync(join(dir, "Folder.opus"));
     writeFileSync(join(dir, "Folder.opus", "Inner.txt"), "keep");
-    const manifest: Manifest = newManifest([]);
-    expect(await pruneStale(manifest, p)).toEqual(["Dhikr/Gone/Orphan.opus"]);
+    expect(await pruneStale(newManifest(), p)).toEqual(["Dhikr/Gone/Orphan.opus"]);
     expect(existsSync(join(dir, "Orphan.opus"))).toBe(false);
     expect(existsSync(join(dir, "notes.txt"))).toBe(true);
     expect(existsSync(join(dir, "Folder.opus", "Inner.txt"))).toBe(true);
@@ -349,8 +316,9 @@ describe("pruneStale folders", () => {
     writeFileSync(join(lib, "Notes", "a.opus"), "x");
     writeFileSync(join(lib, "Notes", "readme.txt"), "keep");
     const track = await freshTrack("Dhikr/B/01 One.mp3");
-    await buildTrack(track, p, noTemplates);
-    expect(await pruneStale(newManifest([track]), p)).toEqual([
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    expect(await pruneStale(m, p)).toEqual([
       "Old Collection/Sub/x.opus",
       "Notes/a.opus",
       "Old Collection/Sub/",
