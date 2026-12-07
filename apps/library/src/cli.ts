@@ -15,6 +15,7 @@ import {
 import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { decodeMono } from "./ffmpeg";
+import { acquireLock, withLock } from "./lock";
 import { loadManifest, saveManifest, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
 import { assignOutputSuffixes, exportRows, findCollisions, foldTitles, importRows } from "./tagsio";
@@ -40,6 +41,7 @@ if (foldersOverlap(paths.raw, paths.out)) {
   process.exit(1);
 }
 const manifestPath = join(paths.out, "manifest.json");
+const lockPath = join(paths.out, "manifest.lock");
 const [command, ...args] = positionals;
 
 function jobCount(): number {
@@ -56,9 +58,12 @@ function seconds(label: string, text: string): number {
 }
 
 async function withManifest(work: (m: Manifest, save: () => Promise<void>) => Promise<void>): Promise<void> {
-  const manifest = await loadManifest(manifestPath);
-  await work(manifest, () => saveManifest(manifestPath, manifest));
-  await saveManifest(manifestPath, manifest);
+  const lock = await acquireLock(lockPath, "cli");
+  await withLock(lock, async () => {
+    const manifest = await loadManifest(manifestPath);
+    await work(manifest, () => saveManifest(manifestPath, manifest));
+    await saveManifest(manifestPath, manifest);
+  });
 }
 
 function count(m: Manifest, pred: (t: Track) => boolean): number {
