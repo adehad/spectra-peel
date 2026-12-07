@@ -63,6 +63,55 @@ export interface BuildResult {
   capped: boolean;
 }
 
+export interface Duck {
+  eventId: string;
+  startSec: number;
+  endSec: number;
+  gainDb: number;
+}
+
+/** Times are on the timeline of the input whose stamp is `inputStamp`. */
+export interface Edits {
+  inputStamp: string;
+  trimStartSec?: number;
+  trimEndSec?: number;
+  ducks: Duck[];
+  ignored: string[];
+}
+
+export type EventPosition = "head" | "tail" | "middle";
+export type EventKind = "click" | "burst" | "sustained";
+
+export interface PeakEvent {
+  id: string;
+  startSec: number;
+  endSec: number;
+  peakDbtp: number;
+  overCeilingDb: number;
+  position: EventPosition;
+  kind: EventKind;
+}
+
+export interface Analysis {
+  inputStamp: string;
+  /** Identifies the chime stage and templates that produced `trim`. */
+  trimKey: string;
+  trim: Trim;
+  integratedLufs: number | null;
+  truePeakDbtp: number | null;
+  events: PeakEvent[];
+  /** Relative to the output root. */
+  fingerprint: string;
+}
+
+export interface Pair {
+  a: string;
+  b: string;
+  verdict: "same" | "different";
+  offsetSec?: number;
+  score?: number;
+}
+
 export interface Track {
   id: string;
   raw: string;
@@ -79,12 +128,23 @@ export interface Track {
   result?: BuildResult;
   /** 2, 3, ... when another track builds to the same path; only the file name changes. */
   outputSuffix?: number;
+  /** Bumped only when a user-owned field changes: tags, stages, edits, excluded, versionLabel, reviewedAt. */
+  rev: number;
+  excluded?: boolean;
+  versionLabel?: string;
+  edits?: Edits;
+  analysis?: Analysis;
+  reviewedAt?: string;
+  buildError?: string;
   flags: string[];
 }
 
 export interface Manifest {
-  version: 1;
+  version: 2;
   tracks: Track[];
+  /** Lower-cased output path to the id of the track whose audio it has held. Entries are never removed. */
+  paths: Record<string, string>;
+  pairs: Pair[];
 }
 
 const TAG_FLAGS: Record<keyof Tags, true> = {
@@ -108,6 +168,14 @@ export const TAG_KEYS = Object.keys(TAG_FLAGS).filter(isTagKey);
 
 export function trackId(rawRelativePath: string): string {
   return createHash("sha256").update(rawRelativePath.replaceAll("\\", "/")).digest("hex").slice(0, 12);
+}
+
+export function newManifest(tracks: Track[] = []): Manifest {
+  return { version: 2, tracks, paths: {}, pairs: [] };
+}
+
+export function bumpRev(track: Track): void {
+  track.rev += 1;
 }
 
 export function mergeField<T>(current: Field<T> | undefined, incoming: Field<T>): Field<T> {
@@ -160,8 +228,51 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-function isManifest(value: unknown): value is Manifest {
-  return isRecord(value) && value["version"] === 1 && Array.isArray(value["tracks"]);
+type StoredTrack = Omit<Track, "rev"> & { rev?: number };
+
+interface StoredManifest {
+  version: 1 | 2;
+  tracks: StoredTrack[];
+  paths?: Record<string, string>;
+  pairs?: Pair[];
+}
+
+const isPair = (value: unknown): value is Pair =>
+  isRecord(value) &&
+  typeof value["a"] === "string" &&
+  typeof value["b"] === "string" &&
+  (value["verdict"] === "same" || value["verdict"] === "different");
+
+/** Why `value` is not a stored manifest, or `undefined` when it is one. Version 2 must have `paths` and `pairs`. */
+function storedManifestProblem(value: unknown): string | undefined {
+  if (!isRecord(value) || (value["version"] !== 1 && value["version"] !== 2)) {
+    return "is not a version 1 or 2 manifest";
+  }
+  if (!Array.isArray(value["tracks"])) return "has no tracks array";
+  const { paths, pairs } = value;
+  if (value["version"] === 1 && paths === undefined && pairs === undefined) return undefined;
+  if (!isRecord(paths) || Array.isArray(paths)) return "has no paths object";
+  for (const [key, id] of Object.entries(paths)) {
+    if (typeof id !== "string") return `has paths[${JSON.stringify(key)}] that is not a track id string`;
+  }
+  if (!Array.isArray(pairs)) return "has no pairs array";
+  const bad = pairs.findIndex((pair) => !isPair(pair));
+  if (bad >= 0) return `has pairs[${bad}] that is not { a, b, verdict: "same" | "different" }`;
+  return undefined;
+}
+
+function isStoredManifest(value: unknown): value is StoredManifest {
+  return storedManifestProblem(value) === undefined;
+}
+
+/** Built outputs always seed the ledger, so a version 1 file keeps the names it already wrote. */
+function upgrade(stored: StoredManifest): Manifest {
+  const tracks: Track[] = stored.tracks.map((t) => ({ ...t, rev: t.rev ?? 0 }));
+  const paths: Record<string, string> = { ...stored.paths };
+  for (const t of tracks) {
+    if (t.result !== undefined) paths[t.result.output.toLowerCase()] ??= t.id;
+  }
+  return { version: 2, tracks, paths, pairs: stored.pairs ?? [] };
 }
 
 export async function loadManifest(path: string): Promise<Manifest> {
@@ -169,8 +280,7 @@ export async function loadManifest(path: string): Promise<Manifest> {
   try {
     text = await readFile(path, "utf8");
   } catch (error) {
-    if (error instanceof Error && "code" in error && error.code === "ENOENT")
-      return { version: 1, tracks: [] };
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return newManifest();
     throw error;
   }
   let parsed: unknown;
@@ -179,8 +289,9 @@ export async function loadManifest(path: string): Promise<Manifest> {
   } catch (error) {
     throw new Error(`${path} is not valid JSON`, { cause: error });
   }
-  if (!isManifest(parsed)) throw new Error(`${path} is not a version 1 manifest`);
-  return parsed;
+  if (!isStoredManifest(parsed))
+    throw new Error(`${path} ${storedManifestProblem(parsed) ?? "is malformed"}`);
+  return upgrade(parsed);
 }
 
 let saveCount = 0;

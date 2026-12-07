@@ -45,6 +45,7 @@ export function initialTrack(rawRelative: string, probed: Probe): Track {
     },
     tags,
     stages: { ...DEFAULT_STAGES },
+    rev: 0,
     flags: [],
   };
   if (parsed.prefix !== undefined) track.prefix = parsed.prefix;

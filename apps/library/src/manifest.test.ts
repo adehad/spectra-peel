@@ -1,14 +1,16 @@
 import { mkdtempSync } from "node:fs";
-import { readdir, writeFile } from "node:fs/promises";
+import { readFile, readdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   DEFAULT_STAGES,
   buildKey,
+  bumpRev,
   loadManifest,
   mergeField,
   mergeTags,
+  newManifest,
   saveManifest,
   setFlag,
   trackId,
@@ -26,6 +28,7 @@ const track = (): Track => ({
   info: { codec: "mp3", sampleRate: 44_100, channels: 2, bitRate: 96_000, durationSec: 60 },
   tags: { title: { value: "A", status: "source" } },
   stages: { ...DEFAULT_STAGES },
+  rev: 0,
   flags: [],
 });
 
@@ -99,17 +102,17 @@ describe("buildKey", () => {
 describe("manifest file", () => {
   it("round-trips through disk", async () => {
     const path = join(dir, "round-trip.json");
-    expect(await loadManifest(path)).toEqual({ version: 1, tracks: [] });
+    expect(await loadManifest(path)).toEqual(newManifest([]));
     const t = track();
     setFlag(t, "loudness-capped", true);
-    await saveManifest(path, { version: 1, tracks: [t] });
+    await saveManifest(path, newManifest([t]));
     expect((await loadManifest(path)).tracks[0]?.flags).toEqual(["loudness-capped"]);
   });
 
   it("keeps a readable manifest when saves to one path run concurrently", async () => {
     const path = join(dir, "concurrent.json");
     const saves = Array.from({ length: 5 }, (_, i) =>
-      saveManifest(path, { version: 1, tracks: [{ ...track(), id: `t${i}` }] }),
+      saveManifest(path, newManifest([{ ...track(), id: `t${i}` }])),
     );
     await Promise.all(saves);
     const loaded = await loadManifest(path);
@@ -122,5 +125,86 @@ describe("manifest file", () => {
     const path = join(dir, "broken.json");
     await writeFile(path, "{", "utf8");
     await expect(loadManifest(path)).rejects.toThrow(path);
+  });
+});
+
+const v1Track = (id: string, extra: Record<string, unknown> = {}): Record<string, unknown> => ({
+  id,
+  raw: `Dhikr/${id}.mp3`,
+  category: "Dhikr",
+  info: { codec: "mp3", sampleRate: 44_100, channels: 2, bitRate: 96_000, durationSec: 60 },
+  tags: { title: { value: "B", status: "source" } },
+  stages: { ...DEFAULT_STAGES },
+  flags: [],
+  ...extra,
+});
+
+describe("manifest migration", () => {
+  it("upgrades a version 1 file in memory and saves it as version 2", async () => {
+    const path = join(dir, "v1.json");
+    const result = {
+      output: "Dhikr/Singles/B (2).opus",
+      key: "k",
+      trim: { startSec: 0, endSec: 60 },
+      inputLufs: -20,
+      gainDb: 4,
+      capped: false,
+    };
+    await writeFile(
+      path,
+      JSON.stringify({
+        version: 1,
+        tracks: [v1Track("a1"), v1Track("b2", { result, channel: "Some Channel" })],
+      }),
+    );
+    const loaded = await loadManifest(path);
+    expect(loaded.version).toBe(2);
+    expect(loaded.tracks.map((t) => t.rev)).toEqual([0, 0]);
+    expect(loaded.tracks.map((t) => t.channel)).toEqual([undefined, "Some Channel"]);
+    expect(loaded.paths).toEqual({ "dhikr/singles/b (2).opus": "b2" });
+    expect(loaded.pairs).toEqual([]);
+    await saveManifest(path, loaded);
+    expect(await readFile(path, "utf8")).toContain('"version": 2');
+    expect(await loadManifest(path)).toEqual(loaded);
+  });
+
+  it("rejects an unknown version", async () => {
+    const path = join(dir, "v3.json");
+    await writeFile(path, JSON.stringify({ version: 3, tracks: [] }));
+    await expect(loadManifest(path)).rejects.toThrow("is not a version 1 or 2 manifest");
+  });
+
+  it.each([
+    ["no paths", { pairs: [] }, "has no paths object"],
+    ["a non-string path owner", { paths: { "a.opus": 3 }, pairs: [] }, 'has paths["a.opus"] that is not'],
+    ["paths as an array", { paths: ["a"], pairs: [] }, "has no paths object"],
+    ["no pairs", { paths: {} }, "has no pairs array"],
+    ["a pair without b", { paths: {}, pairs: [{ a: "x", verdict: "same" }] }, "has pairs[0] that is not"],
+    [
+      "an unknown verdict",
+      {
+        paths: {},
+        pairs: [
+          { a: "x", b: "y", verdict: "same" },
+          { a: "x", b: "z", verdict: "maybe" },
+        ],
+      },
+      "has pairs[1] that is not",
+    ],
+  ])("rejects a version 2 file with %s, naming the file", async (_case, extra, problem) => {
+    const path = join(dir, "malformed.json");
+    await writeFile(path, JSON.stringify({ version: 2, tracks: [], ...extra }));
+    const loading = loadManifest(path);
+    await expect(loading).rejects.toThrow(path);
+    await expect(loading).rejects.toThrow(problem);
+  });
+});
+
+describe("bumpRev", () => {
+  it("counts user edits", () => {
+    const t = track();
+    bumpRev(t);
+    bumpRev(t);
+    expect(t.rev).toBe(2);
   });
 });

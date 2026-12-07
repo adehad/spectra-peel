@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import type { Probe } from "./ffmpeg";
-import { trackId, type Manifest } from "./manifest";
+import { newManifest, trackId, type Manifest } from "./manifest";
 import { initialTrack, numberCollections, scan } from "./scan";
 import { removeTemp } from "./testing/temp";
 
@@ -62,10 +62,10 @@ describe("initialTrack", () => {
 
 describe("numberCollections", () => {
   it("leaves estimated and confirmed numbers alone", () => {
-    const m: Manifest = {
-      version: 1,
-      tracks: [initialTrack("Dhikr/B/10 Ten.mp3", probed({})), initialTrack("Dhikr/B/2 Two.mp3", probed({}))],
-    };
+    const m: Manifest = newManifest([
+      initialTrack("Dhikr/B/10 Ten.mp3", probed({})),
+      initialTrack("Dhikr/B/2 Two.mp3", probed({})),
+    ]);
     m.tracks[0]!.tags.track = { value: 5, status: "estimated" };
     numberCollections(m);
     expect(m.tracks.map((t) => t.tags.track)).toEqual([
@@ -75,14 +75,11 @@ describe("numberCollections", () => {
   });
 
   it("numbers each collection in book order and leaves confirmed numbers alone", () => {
-    const m: Manifest = {
-      version: 1,
-      tracks: [
-        initialTrack("Dhikr/B/10 Ten.mp3", probed({})),
-        initialTrack("Dhikr/B/2 Two.mp3", probed({})),
-        initialTrack("Dhikr/C/1 One.mp3", probed({})),
-      ],
-    };
+    const m: Manifest = newManifest([
+      initialTrack("Dhikr/B/10 Ten.mp3", probed({})),
+      initialTrack("Dhikr/B/2 Two.mp3", probed({})),
+      initialTrack("Dhikr/C/1 One.mp3", probed({})),
+    ]);
     m.tracks[2]!.tags.track = { value: 9, status: "confirmed" };
     numberCollections(m);
     expect(m.tracks.map((t) => t.tags.track?.value)).toEqual([2, 1, 9]);
@@ -109,7 +106,7 @@ describe("scan", () => {
 
   it("adds only files not yet in the manifest and skips non-audio files", async () => {
     const root = await makeRoot(["Dhikr/B/2 Two.mp3", "Dhikr/B/1 One.mp3", "Dhikr/B/cover.jpg"]);
-    const manifest: Manifest = { version: 1, tracks: [] };
+    const manifest: Manifest = newManifest([]);
     manifest.tracks.push(initialTrack("Dhikr/B/1 One.mp3", probed({})));
     const probeFile = () => Promise.resolve(probed({}));
 
@@ -124,7 +121,7 @@ describe("scan", () => {
 
   it("skips a file that fails to probe, records it, and still adds and numbers the rest", async () => {
     const root = await makeRoot(["Dhikr/C/1 One.mp3", "Dhikr/C/2 Two.mp3", "Dhikr/C/3 Three.mp3"]);
-    const manifest: Manifest = { version: 1, tracks: [] };
+    const manifest: Manifest = newManifest([]);
     const result = await scan(root, manifest, probeAllButTwoTwo);
 
     expect(result).toEqual({

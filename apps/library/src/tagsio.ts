@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { trackBasePath, trackOutputPath } from "./build";
-import { mergeTags, TAG_KEYS, type Field, type Manifest, type Track } from "./manifest";
+import { bumpRev, mergeTags, TAG_KEYS, type Field, type Manifest, type Track } from "./manifest";
 import { plainLatin } from "./names";
 import { pickMeta, type VideoMeta } from "./ytdlp";
 
@@ -100,6 +100,7 @@ export function foldTitles(manifest: Manifest): number {
     if (value === title.value) continue;
     t.tags.title = { ...title, value };
     changed++;
+    bumpRev(t);
   }
   return changed;
 }
@@ -135,7 +136,10 @@ export function importRows(
     }
     const before = JSON.stringify(track.tags);
     track.tags = mergeTags(track.tags, incoming);
-    if (JSON.stringify(track.tags) !== before) updated++;
+    if (JSON.stringify(track.tags) !== before) {
+      updated++;
+      bumpRev(track);
+    }
   }
   return { updated, unknown, rejected };
 }

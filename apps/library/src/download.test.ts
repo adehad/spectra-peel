@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { isFetchableUrl, outputTemplate, swapDecision, tracksToDownload } from "./download";
-import type { Download, Manifest, Track } from "./manifest";
+import { newManifest, type Download, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
 
 describe("swapDecision", () => {
@@ -60,17 +60,14 @@ const dl = (status: Download["status"], file = `${status}.opus`): Download => ({
 const exists = (path: string): Promise<boolean> => Promise.resolve(path === "here.opus");
 
 describe("tracksToDownload", () => {
-  const manifest: Manifest = {
-    version: 1,
-    tracks: [
-      track("new"),
-      track("no-url", undefined, null),
-      track("failed", dl("failed")),
-      track("used-here", dl("used", "here.opus")),
-      track("used-gone", dl("used", "gone.opus")),
-      track("mismatch", dl("length-mismatch")),
-    ],
-  };
+  const manifest: Manifest = newManifest([
+    track("new"),
+    track("no-url", undefined, null),
+    track("failed", dl("failed")),
+    track("used-here", dl("used", "here.opus")),
+    track("used-gone", dl("used", "gone.opus")),
+    track("mismatch", dl("length-mismatch")),
+  ]);
   const names = async (retry: boolean): Promise<string[]> =>
     (await tracksToDownload(manifest, { retry, exists })).map((t) => t.raw.replace(/^Dhikr\/|\.mp3$/g, ""));
 

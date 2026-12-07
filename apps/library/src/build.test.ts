@@ -19,7 +19,7 @@ import {
   type Paths,
 } from "./build";
 import { measureLoudness, probe } from "./ffmpeg";
-import { DEFAULT_STAGES, type Manifest, type Track } from "./manifest";
+import { DEFAULT_STAGES, newManifest, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
 import { removeTemp } from "./testing/temp";
 
@@ -36,6 +36,7 @@ const base = (): Track => ({
   },
   sourceUrl: "https://soundcloud.com/x",
   stages: { ...DEFAULT_STAGES },
+  rev: 0,
   flags: [],
 });
 
@@ -271,7 +272,7 @@ describe("buildTrack", { timeout: 150_000 }, () => {
       capped: false,
     };
     expect(await buildTrack(track, paths, noTemplates)).toBe("built");
-    await pruneStale({ version: 1, tracks: [track] }, paths);
+    await pruneStale(newManifest([track]), paths);
     expect(existsSync(outside)).toBe(true);
   });
 });
@@ -290,7 +291,7 @@ describe("pruneStale", () => {
     await buildTrack(track, p, noTemplates);
     track.tags.title = { value: "foo", status: "confirmed" };
     expect(await buildTrack(track, p, noTemplates)).toBe("built");
-    await pruneStale({ version: 1, tracks: [track] }, p);
+    await pruneStale(newManifest([track]), p);
     expect(existsSync(fileFor(p, track))).toBe(true);
   });
 
@@ -317,7 +318,7 @@ describe("pruneStale", () => {
     a.tags.title = { value: "Beta", status: "confirmed" };
     b.tags.title = { value: "Alpha", status: "confirmed" };
     await Promise.all([buildTrack(a, p, noTemplates), buildTrack(b, p, noTemplates)]);
-    expect(await pruneStale({ version: 1, tracks: [a, b] }, p)).toEqual([]);
+    expect(await pruneStale(newManifest([a, b]), p)).toEqual([]);
     expect(existsSync(fileFor(p, a))).toBe(true);
     expect(existsSync(fileFor(p, b))).toBe(true);
   });
@@ -330,7 +331,7 @@ describe("pruneStale", () => {
     writeFileSync(join(dir, "notes.txt"), "keep");
     mkdirSync(join(dir, "Folder.opus"));
     writeFileSync(join(dir, "Folder.opus", "Inner.txt"), "keep");
-    const manifest: Manifest = { version: 1, tracks: [] };
+    const manifest: Manifest = newManifest([]);
     expect(await pruneStale(manifest, p)).toEqual(["Dhikr/Gone/Orphan.opus"]);
     expect(existsSync(join(dir, "Orphan.opus"))).toBe(false);
     expect(existsSync(join(dir, "notes.txt"))).toBe(true);
@@ -349,7 +350,7 @@ describe("pruneStale folders", () => {
     writeFileSync(join(lib, "Notes", "readme.txt"), "keep");
     const track = await freshTrack("Dhikr/B/01 One.mp3");
     await buildTrack(track, p, noTemplates);
-    expect(await pruneStale({ version: 1, tracks: [track] }, p)).toEqual([
+    expect(await pruneStale(newManifest([track]), p)).toEqual([
       "Old Collection/Sub/x.opus",
       "Notes/a.opus",
       "Old Collection/Sub/",
