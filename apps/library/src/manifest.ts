@@ -5,7 +5,7 @@ import type { AudioInfo, Trim } from "./ffmpeg";
 import { renameReplacing } from "./replace";
 
 /** Bump when a build setting changes (target, bitrate, fades) so every track rebuilds. */
-export const PIPELINE_VERSION = 2;
+export const PIPELINE_VERSION = 3;
 
 export type FieldStatus = "source" | "estimated" | "confirmed";
 
@@ -61,6 +61,9 @@ export interface BuildResult {
   /** Gain reduction in dB the limiter provides; absent when no limiter ran. */
   limitDb?: number;
   capped: boolean;
+  /** Loudness and true peak of the encoded file; gain tags are written from these. */
+  outputLufs?: number | null;
+  truePeakDbtp?: number | null;
 }
 
 export interface Duck {

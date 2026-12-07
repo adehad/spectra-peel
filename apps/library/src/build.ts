@@ -55,6 +55,45 @@ export function loudnessPlan(measured: LoudnessResult): LoudnessPlan {
   };
 }
 
+export const MAX_ENCODE_TRIES = 3;
+const LIMIT_RETRY_MARGIN_DB = 0.2;
+const GAIN_RETRY_MARGIN_DB = 0.1;
+
+export interface EncodeSettings {
+  gainDb: number;
+  limitDbfs?: number;
+}
+
+export interface PeakChecked {
+  settings: EncodeSettings;
+  measured: LoudnessResult;
+  tries: number;
+  over: boolean;
+}
+
+/**
+ * Encodes until the output's true peak is at or under `TRUE_PEAK_CEILING`, lowering the limiter's limit (or
+ * the gain, when there is no limiter) by the overshoot each time. `over` is set when the last try still
+ * overshoots.
+ */
+export async function encodeWithPeakCheck(
+  first: EncodeSettings,
+  encode: (settings: EncodeSettings) => Promise<LoudnessResult>,
+): Promise<PeakChecked> {
+  let settings = first;
+  for (let tries = 1; ; tries++) {
+    const measured = await encode(settings);
+    if (!Number.isFinite(measured.truePeak)) return { settings, measured, tries, over: false };
+    const overshoot = measured.truePeak - TRUE_PEAK_CEILING;
+    if (overshoot <= 0 || tries === MAX_ENCODE_TRIES)
+      return { settings, measured, tries, over: overshoot > 0 };
+    settings =
+      settings.limitDbfs === undefined
+        ? { gainDb: settings.gainDb - overshoot - GAIN_RETRY_MARGIN_DB }
+        : { ...settings, limitDbfs: settings.limitDbfs - overshoot - LIMIT_RETRY_MARGIN_DB };
+  }
+}
+
 export interface Paths {
   raw: string;
   out: string;
@@ -301,40 +340,48 @@ export async function buildTrack(
   await mkdir(dirname(output), { recursive: true });
   const art = await coverJpeg(coverSource);
   const part = output.replace(/\.opus$/, ".part.opus");
+  const lengthSec = trim.endSec - trim.startSec;
   try {
-    if (envelope === undefined) {
-      await encodeOpus({
-        input,
-        output: part,
-        trim,
-        gainDb,
-        ...(limitDbfs === undefined ? {} : { limitDbfs }),
-      });
-    } else {
-      const gain = 10 ** (gainDb / 20);
-      await encodeOpusFromPcm({
-        input,
-        output: part,
-        trim,
-        channels: Math.max(1, Math.min(track.info.channels, 2)),
-        stage: (planes, frame) => envelope.apply(planes, frame, gain),
-        ...(limitDbfs === undefined ? {} : { limitDbfs }),
-      });
-    }
-    writeTags(part, vorbisTags(track, measured.integrated + gainDb), art);
+    const done = await encodeWithPeakCheck(
+      { gainDb, ...(limitDbfs === undefined ? {} : { limitDbfs }) },
+      async (settings) => {
+        if (envelope === undefined) {
+          await encodeOpus({ input, output: part, trim, ...settings });
+        } else {
+          const gain = 10 ** (settings.gainDb / 20);
+          await encodeOpusFromPcm({
+            input,
+            output: part,
+            trim,
+            channels: Math.max(1, Math.min(track.info.channels, 2)),
+            stage: (planes, frame) => envelope.apply(planes, frame, gain),
+            ...(settings.limitDbfs === undefined ? {} : { limitDbfs: settings.limitDbfs }),
+          });
+        }
+        return measureLoudness(part, { startSec: 0, endSec: lengthSec + 1 });
+      },
+    );
+    const final = done.measured;
+    const outputLufs = Number.isFinite(final.integrated) ? final.integrated : null;
+    writeTags(part, vorbisTags(track, final.integrated), art);
     await rename(part, output);
+    setFlag(track, "peak-over", done.over);
+    track.result = {
+      output: relative,
+      key,
+      trim,
+      inputLufs: silent ? null : measured.integrated,
+      gainDb: silent || outputLufs === null ? done.settings.gainDb : outputLufs - measured.integrated,
+      ...(limitDb === undefined
+        ? {}
+        : { limitDb: limitDb + (limitDbfs ?? 0) - (done.settings.limitDbfs ?? limitDbfs ?? 0) }),
+      capped,
+      outputLufs,
+      truePeakDbtp: Number.isFinite(final.truePeak) ? final.truePeak : null,
+    };
   } finally {
     await rm(part, { force: true }).catch(() => undefined);
   }
-  track.result = {
-    output: relative,
-    key,
-    trim,
-    inputLufs: silent ? null : measured.integrated,
-    gainDb,
-    ...(limitDb === undefined ? {} : { limitDb }),
-    capped,
-  };
   return "built";
 }
 

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FFMPEG } from "./bins";
 import {
   LOUDNESS_TARGET,
@@ -11,6 +11,7 @@ import {
   buildKeyFor,
   buildTrack,
   coversDir,
+  encodeWithPeakCheck,
   foldersOverlap,
   libraryDir,
   loudnessPlan,
@@ -19,12 +20,28 @@ import {
   pruneStale,
   vorbisTags,
   type BuildContext,
+  type EncodeSettings,
   type Paths,
 } from "./build";
-import { decodeMono, measureLoudness, probe } from "./ffmpeg";
+import { decodeMono, encodeOpus, measureLoudness, probe } from "./ffmpeg";
 import { DEFAULT_STAGES, newManifest, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
 import { removeTemp } from "./testing/temp";
+
+const overridePeak = vi.hoisted(() => ({ dbtp: undefined as number | undefined }));
+
+vi.mock("./ffmpeg", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./ffmpeg")>();
+  return {
+    ...real,
+    measureLoudness: async (...args: Parameters<typeof real.measureLoudness>) => {
+      const measured = await real.measureLoudness(...args);
+      return overridePeak.dbtp !== undefined && args[0].endsWith(".part.opus")
+        ? { ...measured, truePeak: overridePeak.dbtp }
+        : measured;
+    },
+  };
+});
 
 const base = (): Track => ({
   id: "abc",
@@ -88,6 +105,56 @@ describe("loudnessPlan", () => {
       gainDb: 0,
       capped: false,
     });
+  });
+});
+
+describe("encodeWithPeakCheck", () => {
+  it("lowers the limit by the overshoot plus 0.2 dB until the peak fits", async () => {
+    const tried: EncodeSettings[] = [];
+    const done = await encodeWithPeakCheck({ gainDb: 8, limitDbfs: -2.5 }, (s) => {
+      tried.push(s);
+      return Promise.resolve({ integrated: -16, truePeak: (s.limitDbfs ?? 0) + 1.7 });
+    });
+    expect(tried.map((s) => s.limitDbfs)).toEqual([-2.5, expect.closeTo(-2.9, 9)]);
+    expect(tried[1]?.gainDb).toBe(8);
+    expect(done).toMatchObject({ tries: 2, over: false });
+  });
+
+  it("lowers the gain by the overshoot plus 0.1 dB when there is no limiter", async () => {
+    const tried: EncodeSettings[] = [];
+    const done = await encodeWithPeakCheck({ gainDb: 8 }, (s) => {
+      tried.push(s);
+      return Promise.resolve({ integrated: -16, truePeak: s.gainDb - 8.8 });
+    });
+    expect(tried.map((s) => s.gainDb)).toEqual([8, expect.closeTo(7.7, 9)]);
+    expect(done).toMatchObject({ tries: 2, over: false });
+  });
+
+  it("stops after three tries and reports the overshoot", async () => {
+    let calls = 0;
+    const done = await encodeWithPeakCheck({ gainDb: 8 }, () => {
+      calls++;
+      return Promise.resolve({ integrated: -16, truePeak: 0 });
+    });
+    expect(calls).toBe(3);
+    expect(done).toMatchObject({ tries: 3, over: true });
+  });
+
+  it("stops retrying and does not flag a non-finite peak", async () => {
+    let calls = 0;
+    const done = await encodeWithPeakCheck({ gainDb: 8 }, () => {
+      calls++;
+      return Promise.resolve({ integrated: -16, truePeak: NaN });
+    });
+    expect(calls).toBe(1);
+    expect(done).toMatchObject({ tries: 1, over: false });
+  });
+
+  it("accepts silence on the first try", async () => {
+    const done = await encodeWithPeakCheck({ gainDb: 0 }, () =>
+      Promise.resolve({ integrated: -Infinity, truePeak: -Infinity }),
+    );
+    expect(done).toMatchObject({ tries: 1, over: false });
   });
 });
 
@@ -297,6 +364,79 @@ describe("buildTrack", { timeout: 150_000 }, () => {
     expect(measured.integrated).toBeGreaterThan(LOUDNESS_TARGET - 1);
     expect(measured.integrated).toBeLessThan(LOUDNESS_TARGET + 1);
     expect(measured.truePeak).toBeLessThanOrEqual(-1);
+  });
+
+  it("writes gain tags and the result from the final output measurement", async () => {
+    const p = isolated("out-final");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    await buildTrack(track, ctx(newManifest([track]), p));
+    const out = fileFor(p, track);
+    const measured = await measureLoudness(out, { startSec: 0, endSec: 9 });
+    const tags = (await probe(out)).tags;
+    expect(tags["r128_track_gain"]).toBe(String(Math.round((-23 - measured.integrated) * 256)));
+    expect(track.result?.outputLufs).toBeCloseTo(measured.integrated, 6);
+    expect(track.result?.truePeakDbtp ?? 0).toBeLessThanOrEqual(-1);
+    expect(track.result?.gainDb).toBeCloseTo(measured.integrated - (track.result?.inputLufs ?? 0), 6);
+    expect(track.flags).not.toContain("peak-over");
+  });
+
+  it("re-encodes a forced overshoot until the real output peak fits within three tries", async () => {
+    tone("Dhikr/P/02 Hot.wav", "aevalsrc='0.05*sin(2*PI*500*t)+if(between(t,4,4.0005),0.3,0)':s=48000:d=8");
+    const input = join(paths.raw, "Dhikr/P/02 Hot.wav");
+    const out = join(root, "forced.opus");
+    const seen: number[] = [];
+    const done = await encodeWithPeakCheck({ gainDb: 14 }, async (settings) => {
+      await encodeOpus({ input, output: out, trim: { startSec: 0, endSec: 8 }, ...settings });
+      const measured = await measureLoudness(out, { startSec: 0, endSec: 9 });
+      seen.push(measured.truePeak);
+      return measured;
+    });
+    expect(seen[0] ?? -Infinity).toBeGreaterThan(-1);
+    expect(done.tries).toBeGreaterThan(1);
+    expect(done.tries).toBeLessThanOrEqual(3);
+    expect(done.over).toBe(false);
+    expect(done.measured.truePeak).toBeLessThanOrEqual(-1);
+  });
+
+  it.each([
+    ["plain", false],
+    ["ducked", true],
+  ])("keeps the output and flags peak-over when a %s build cannot converge", async (name, duck) => {
+    const p = isolated(`out-over-${name}`);
+    const track = await freshTrack("Dhikr/D/01 Duck.wav");
+    if (duck) {
+      const analysis = await analyseTrack(track, p, noTemplates);
+      track.edits = {
+        inputStamp: analysis.inputStamp,
+        ducks: [{ eventId: "manual", startSec: 2.95, endSec: 3.15, gainDb: -10 }],
+        ignored: [],
+      };
+    }
+    overridePeak.dbtp = 3;
+    try {
+      await buildTrack(track, ctx(newManifest([track]), p));
+    } finally {
+      overridePeak.dbtp = undefined;
+    }
+    expect(track.flags).toContain("peak-over");
+    expect(track.result?.truePeakDbtp).toBe(3);
+    expect(existsSync(fileFor(p, track))).toBe(true);
+    expect(readdirSync(dirname(fileFor(p, track))).filter((f) => f.endsWith(".part.opus"))).toEqual([]);
+  });
+
+  it("clears peak-over on a later build that fits", async () => {
+    const p = isolated("out-over-clears");
+    const track = await freshTrack("Dhikr/B/01 One.mp3");
+    const m = newManifest([track]);
+    overridePeak.dbtp = 3;
+    try {
+      await buildTrack(track, ctx(m, p));
+    } finally {
+      overridePeak.dbtp = undefined;
+    }
+    expect(track.flags).toContain("peak-over");
+    await buildTrack(track, ctx(m, p), true);
+    expect(track.flags).not.toContain("peak-over");
   });
 
   it("flags silent input and writes no gain tags or non-finite loudness", async () => {
