@@ -1,8 +1,7 @@
-import { DEMUCS, type SeparationModel } from "@spectra-peel/engine";
+import { DEMUCS, FAST_STEMS, SPECIALISTS, type ModelId, type SeparationModel } from "@spectra-peel/engine";
 import * as ort from "onnxruntime-web/jspi";
 import { z } from "zod";
 import { LayerBlocks } from "../audio/layer-blocks";
-import { FAST_STEMS, SPECIALISTS, type ModelId } from "../models";
 import { dependencies } from "../project/layers";
 import { modelBytes } from "../storage/models";
 import { projectDir } from "../storage/opfs";

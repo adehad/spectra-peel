@@ -1,5 +1,11 @@
-import { ENGINE_VERSION, layerExtent } from "@spectra-peel/engine";
-import { MODELS, SPEAKER_MODELS, stemModels, type ModelId } from "../models";
+import {
+  ENGINE_VERSION,
+  MODELS,
+  SPEAKER_MODELS,
+  layerExtent,
+  stemModels,
+  type ModelId,
+} from "@spectra-peel/engine";
 import { paths } from "../storage/opfs";
 import type { Layer, Op, Project } from "./schema";
 

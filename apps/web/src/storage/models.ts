@@ -1,5 +1,4 @@
-import { Sha256 } from "@spectra-peel/engine";
-import { MODELS, type ModelId } from "../models";
+import { MODELS, Sha256, type ModelId } from "@spectra-peel/engine";
 
 async function modelsDir(): Promise<FileSystemDirectoryHandle> {
   return (await navigator.storage.getDirectory()).getDirectoryHandle("models", { create: true });

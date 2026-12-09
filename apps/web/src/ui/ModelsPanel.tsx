@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { MODEL_IDS, MODELS, SPECIALISTS, type ModelId } from "../models";
+import { MODEL_IDS, MODELS, SPECIALISTS, type ModelId } from "@spectra-peel/engine";
 import {
   addModelFromFile,
   deleteModel,

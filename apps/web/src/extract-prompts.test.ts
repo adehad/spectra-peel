@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import prompts from "./extract-prompts.json";
-import { EXTRACT_PROMPTS } from "./models";
+import { EXTRACT_PROMPTS } from "@spectra-peel/engine";
 
 describe("extract prompts", () => {
   it("has a unit-length 512-d CLAP embedding for each prompt, and no others", () => {

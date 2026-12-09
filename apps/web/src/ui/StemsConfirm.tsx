@@ -1,6 +1,5 @@
-import { SPECTROGRAM } from "@spectra-peel/engine";
+import { SPECTROGRAM, stemModels } from "@spectra-peel/engine";
 import { useState } from "react";
-import { stemModels } from "../models";
 import { STEMS } from "../project/ops";
 import type { Project } from "../project/schema";
 import { RunConfirm } from "./RunConfirm";

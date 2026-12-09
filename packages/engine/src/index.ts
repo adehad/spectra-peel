@@ -75,3 +75,15 @@ export {
   type SpeakerSeparationModel,
 } from "./crosstalk";
 export { BAND_FILL, fillHighBand } from "./bandfill";
+export {
+  EXTRACT_PROMPTS,
+  FAST_STEMS,
+  MODELS,
+  MODEL_IDS,
+  SPEAKER_MODELS,
+  SPECIALISTS,
+  stemModels,
+  type ExtractPrompt,
+  type ModelId,
+  type ModelSpec,
+} from "./models";

@@ -1,6 +1,5 @@
-import { SPECTROGRAM } from "@spectra-peel/engine";
+import { EXTRACT_PROMPTS, SPECTROGRAM, type ExtractPrompt } from "@spectra-peel/engine";
 import { useState } from "react";
-import { EXTRACT_PROMPTS, type ExtractPrompt } from "../models";
 import type { Project } from "../project/schema";
 import { RunConfirm } from "./RunConfirm";
 
