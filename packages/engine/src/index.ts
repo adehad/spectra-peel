@@ -32,7 +32,7 @@ export {
 } from "./spectrogram";
 export { AudioRing } from "./ring";
 export { Resampler, type ResamplerState } from "./resample";
-export { MixedFFT } from "./fft";
+export { FFT, MixedFFT } from "./fft";
 export {
   DFN3,
   Dfn3Analysis,
