@@ -3,17 +3,34 @@ import type { Deps } from "./app";
 import { applyBulk, bulkCounts } from "./bulk";
 import { userFields, type FieldChange } from "./fields";
 import { HttpError, param, readJson, sendJson } from "./http";
+import { journalChanges, reportJournalError } from "./journal";
 import { applyPatch } from "./patch";
 import { detail, findTrack, rowsFor } from "./read";
 import { stageStatuses } from "./stage-status";
 import { parseBulk, parsePatch } from "./validate";
-import type { PatchReply } from "./wire";
+import type { Origin, PatchReply, ServerEvent, StaleReply } from "./wire";
 
-/** Runs after every saved user write. */
-export function commit(deps: Deps, clientId: string, changes: readonly FieldChange[]): Promise<void> {
+/** Copies only the origin fields, since a request body passed as the origin carries the whole write. */
+export const changedEvent = (ids: string[], { clientId, tabId }: Origin): ServerEvent => ({
+  type: "changed",
+  ids,
+  clientId,
+  ...(tabId === undefined ? {} : { tabId }),
+});
+
+/** Runs after every saved user write: one journal entry, then one `changed` event. */
+export async function commit(deps: Deps, origin: Origin, changes: readonly FieldChange[]): Promise<void> {
+  try {
+    await deps.journal.record({
+      at: new Date().toISOString(),
+      clientId: origin.clientId,
+      changes: journalChanges(changes),
+    });
+  } catch (error) {
+    reportJournalError(error);
+  }
   const ids = [...new Set(changes.map((c) => c.id))];
-  if (ids.length > 0) deps.hub.broadcast({ type: "changed", ids, clientId });
-  return Promise.resolve();
+  if (ids.length > 0) deps.hub.broadcast(changedEvent(ids, origin));
 }
 
 export function registerWrites(deps: Deps): void {
@@ -22,17 +39,21 @@ export function registerWrites(deps: Deps): void {
   router.add("PATCH", "/api/tracks/:id", async (ctx) => {
     const id = param(ctx, "id");
     const body = parsePatch(await readJson(ctx.req), await stageStatuses(deps.paths));
-    const { changes, dropped } = await store.mutate((manifest) => {
-      const track = findTrack(deps, id);
-      if (track.rev !== body.rev) {
-        throw new HttpError(409, {
-          error: "stale",
-          current: { id, rev: track.rev, fields: userFields(track) },
-        });
-      }
-      return applyPatch(manifest, track, body.patch);
+    const { dropped } = await deps.lanes.run(body.clientId, async () => {
+      const applied = await store.mutate((manifest) => {
+        const track = findTrack(deps, id);
+        if (track.rev !== body.rev) {
+          const stale: StaleReply = {
+            error: "stale",
+            current: { id, rev: track.rev, fields: userFields(track) },
+          };
+          throw new HttpError(409, stale);
+        }
+        return applyPatch(manifest, track, body.patch);
+      });
+      await commit(deps, body, applied.changes);
+      return applied;
     });
-    await commit(deps, body.clientId, changes);
     const reply: PatchReply = {
       ...(await detail(deps, findTrack(deps, id))),
       ...(dropped.length === 0 ? {} : { dropped }),
@@ -54,14 +75,17 @@ export function registerWrites(deps: Deps): void {
       sendJson(res, 200, { fields, rows: [] });
       return;
     }
-    const { fields, changes } = await store.mutate((manifest) => {
-      const tracks = current();
-      return {
-        fields: bulkCounts(tracks, body.patch, body.includeConfirmed),
-        changes: applyBulk(manifest, tracks, body.patch, body.includeConfirmed),
-      };
+    const { fields, changes } = await deps.lanes.run(body.clientId, async () => {
+      const applied = await store.mutate((manifest) => {
+        const tracks = current();
+        return {
+          fields: bulkCounts(tracks, body.patch, body.includeConfirmed),
+          changes: applyBulk(manifest, tracks, body.patch, body.includeConfirmed),
+        };
+      });
+      await commit(deps, body, applied.changes);
+      return applied;
     });
-    await commit(deps, body.clientId, changes);
     sendJson(res, 200, {
       fields,
       rows: await rowsFor(

@@ -1,7 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { LoadedTemplates, Paths } from "../build";
-import { HttpError, Router, checkHost, checkJson, sendJson } from "./http";
+import { registerCuration } from "./curation";
+import { HttpError, Router, checkHost, checkJson, errorMessage, sendJson } from "./http";
 import { Hub } from "./hub";
+import type { Journal } from "./journal";
+import { ClientLanes } from "./lanes";
 import { registerRead } from "./read";
 import { registerWrites } from "./writes";
 import { ManifestChangedError, type ManifestStore } from "./store";
@@ -14,12 +17,14 @@ export interface AppOptions {
   nonce: string;
   templates: LoadedTemplates;
   jobs: number;
+  journal: Journal;
 }
 
 /** Shared by every route module. `templates` is replaced when a job reloads them. */
 export interface Deps extends AppOptions {
   hub: Hub;
   router: Router;
+  lanes: ClientLanes;
 }
 
 export interface App {
@@ -28,8 +33,6 @@ export interface App {
   store: ManifestStore;
   close: () => Promise<void>;
 }
-
-const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
 function registerCore(deps: Deps): void {
   const { router, store, hub } = deps;
@@ -71,18 +74,22 @@ async function dispatch(
     }
     if (error instanceof HttpError) sendJson(res, error.status, error.body);
     else if (error instanceof ManifestChangedError) sendJson(res, 423, { error: "manifest-changed" });
-    else sendJson(res, 500, { error: message(error) });
+    else {
+      console.error(`${req.method ?? "GET"} ${req.url ?? "/"} failed: ${errorMessage(error)}`);
+      sendJson(res, 500, { error: "internal" });
+    }
   }
 }
 
 export function createApp(options: AppOptions): App {
   const router = new Router();
   const hub = new Hub();
-  const deps: Deps = { ...options, hub, router };
+  const deps: Deps = { ...options, hub, router, lanes: new ClientLanes() };
   const unsubscribe = options.store.onBlocked((blocked) => hub.broadcast({ type: "manifest", blocked }));
   registerCore(deps);
   registerRead(deps);
   registerWrites(deps);
+  registerCuration(deps);
   return {
     hub,
     store: options.store,

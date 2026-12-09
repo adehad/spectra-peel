@@ -7,6 +7,7 @@ import {
   isRecord,
   isTagKey,
   type BulkRequest,
+  type Origin,
   type PatchRequest,
   type StageStatuses,
   type TagKey,
@@ -45,10 +46,11 @@ function bool(value: unknown, what: string): boolean {
   return value;
 }
 
-export function clientIdOf(record: Record<string, unknown>): string {
-  const id = text(record["clientId"], "clientId", 100);
-  if (id === "") bad("clientId must not be empty");
-  return id;
+function originOf(record: Record<string, unknown>): Origin {
+  const clientId = text(record["clientId"], "clientId", 100);
+  if (clientId === "") bad("clientId must not be empty");
+  if (record["tabId"] === undefined) return { clientId };
+  return { clientId, tabId: text(record["tabId"], "tabId", 100) };
 }
 
 function parseRevs(value: unknown): Record<string, number> {
@@ -156,7 +158,7 @@ export function parsePatch(body: unknown, statuses: StageStatuses): PatchRequest
     if (raw["excluded"] !== false) bad("use the CLI `drop` command to drop a track");
     patch.excluded = false;
   }
-  return { clientId: clientIdOf(record), rev: wholeNumber(record["rev"], "rev"), patch };
+  return { ...originOf(record), rev: wholeNumber(record["rev"], "rev"), patch };
 }
 
 export function parseBulk(body: unknown): BulkRequest {
@@ -164,10 +166,14 @@ export function parseBulk(body: unknown): BulkRequest {
   const patch = parseTagValues(record["patch"]);
   if (Object.keys(patch).length === 0) bad("patch must change at least one tag");
   return {
-    clientId: clientIdOf(record),
+    ...originOf(record),
     revs: parseRevs(record["revs"]),
     patch,
     includeConfirmed: bool(record["includeConfirmed"], "includeConfirmed"),
     dryRun: bool(record["dryRun"], "dryRun"),
   };
+}
+
+export function parseOrigin(body: unknown): Origin {
+  return originOf(object(body, "body"));
 }

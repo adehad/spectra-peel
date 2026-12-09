@@ -172,8 +172,16 @@ export interface TrackPatch {
   excluded?: false;
 }
 
-export interface PatchRequest {
+/**
+ * Who made a write. `clientId` owns the undo history and survives reloads; `tabId` names one open page, so a
+ * page can tell its own `changed` events from those of another tab sharing its `clientId`.
+ */
+export interface Origin {
   clientId: string;
+  tabId?: string;
+}
+
+export interface PatchRequest extends Origin {
   rev: number;
   patch: TrackPatch;
 }
@@ -187,8 +195,7 @@ export interface StaleTrack {
 /** The 409 a PATCH gets when its `rev` is not the track's. A type alias, so it fits an HttpError body. */
 export type StaleReply = { error: "stale"; current: StaleTrack };
 
-export interface BulkRequest {
-  clientId: string;
+export interface BulkRequest extends Origin {
   revs: Record<string, number>;
   patch: TagValues;
   includeConfirmed: boolean;
@@ -216,7 +223,7 @@ export const errorCode = (body: unknown): string | undefined =>
 export type ServerEvent =
   | { type: "hello"; blocked: boolean }
   | { type: "manifest"; blocked: boolean }
-  | { type: "changed"; ids: string[]; clientId: string };
+  | { type: "changed"; ids: string[]; clientId: string; tabId?: string };
 
 export function isServerEvent(value: unknown): value is ServerEvent {
   if (!isRecord(value)) return false;
@@ -228,7 +235,8 @@ export function isServerEvent(value: unknown): value is ServerEvent {
       return (
         Array.isArray(value["ids"]) &&
         value["ids"].every((id: unknown) => typeof id === "string") &&
-        typeof value["clientId"] === "string"
+        typeof value["clientId"] === "string" &&
+        (value["tabId"] === undefined || typeof value["tabId"] === "string")
       );
     default:
       return false;
@@ -248,6 +256,32 @@ export const isTracksResponse = (value: unknown): value is TracksResponse =>
 
 export const isTrackDetail = (value: unknown): value is TrackDetail =>
   isRecord(value) && isRecord(value["track"]) && isTrackRow(value["row"]);
+
+export const isUserField = (value: unknown): value is UserField =>
+  typeof value === "string" && USER_FIELDS.some((field) => field === value);
+
+/** A change an undo left alone because it changed after the entry was written: `tags.title`, `edits`. */
+export interface SkippedChange {
+  ids: string[];
+  field: string;
+}
+
+export interface UndoResponse {
+  rows: TrackRow[];
+  skipped: SkippedChange[];
+}
+
+const isSkippedChange = (value: unknown): value is SkippedChange =>
+  isRecord(value) &&
+  typeof value["field"] === "string" &&
+  Array.isArray(value["ids"]) &&
+  value["ids"].every((id: unknown) => typeof id === "string");
+
+export const isUndoResponse = (value: unknown): value is UndoResponse =>
+  isRecord(value) &&
+  allRows(value["rows"]) &&
+  Array.isArray(value["skipped"]) &&
+  value["skipped"].every(isSkippedChange);
 
 export const isBulkResult = (value: unknown): value is BulkResult =>
   isRecord(value) && isRecord(value["fields"]) && allRows(value["rows"]);

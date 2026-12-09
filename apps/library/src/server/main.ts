@@ -6,6 +6,7 @@ import { loadTemplates } from "../chime";
 import { acquireLock, type ManifestLock } from "../lock";
 import { createApp, type App } from "./app";
 import { sendJson } from "./http";
+import { Journal } from "./journal";
 import { ManifestStore } from "./store";
 
 export const DEFAULT_PORT = 5180;
@@ -26,6 +27,7 @@ export interface Running {
 
 export const manifestFile = (paths: Paths): string => join(paths.out, "manifest.json");
 export const lockFile = (paths: Paths): string => join(paths.out, "manifest.lock");
+export const journalFile = (paths: Paths): string => join(paths.out, "journal.jsonl");
 
 const starting = (_req: IncomingMessage, res: ServerResponse): void =>
   sendJson(res, 503, { error: "starting" });
@@ -63,6 +65,7 @@ export async function startServer(options: StartOptions): Promise<Running> {
   try {
     const store = await ManifestStore.open(manifestFile(options.paths));
     const templates = await loadTemplates(templatesDir(options.paths));
+    const journal = await Journal.open(journalFile(options.paths));
     const app = createApp({
       paths: options.paths,
       port: address.port,
@@ -70,6 +73,7 @@ export async function startServer(options: StartOptions): Promise<Running> {
       nonce: lock.info.nonce,
       templates,
       jobs: options.jobs,
+      journal,
     });
     handle = app.handle;
     return {

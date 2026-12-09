@@ -122,7 +122,7 @@ describe("PATCH /api/tracks/:id", () => {
     });
   });
 
-  it("tells other clients which tracks changed and who changed them", async () => {
+  it("tells other clients which tracks changed, and which client and tab changed them", async () => {
     await withServer(async (port) => {
       const events = await EventReader.open(port);
       try {
@@ -131,6 +131,18 @@ describe("PATCH /api/tracks/:id", () => {
           type: "changed",
           ids: [fixture.ids.clicky],
           clientId: "phone",
+        });
+        await call(port, "PATCH", `/api/tracks/${fixture.ids.plain}`, {
+          clientId: "phone",
+          tabId: "tab-1",
+          rev: 0,
+          patch: { reviewed: true },
+        });
+        expect(await events.next((e) => e.type === "changed")).toEqual({
+          type: "changed",
+          ids: [fixture.ids.plain],
+          clientId: "phone",
+          tabId: "tab-1",
         });
       } finally {
         events.close();
