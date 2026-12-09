@@ -121,6 +121,7 @@ describe("parseStageParams", () => {
     });
     expect(() => parseStageParams({ leveller: { rangeDb: "x" } })).toThrow("rangeDb");
     expect(() => parseStageParams({ loudness: {} })).toThrow("loudness has no parameters");
+    expect(() => parseStageParams({ leveller: {} })).toThrow("leveller needs at least one parameter");
     expect(() => parseStageParams([])).toThrow("must be an object");
   });
 });

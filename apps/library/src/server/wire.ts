@@ -4,7 +4,8 @@
  */
 import type { DroppedEdit, EditCommand } from "../curate";
 import { appliedEdits, effectiveTrim } from "../envelope";
-import type { Stages, Tags, Track } from "../manifest";
+import type { StageParams, Stages, Tags, Track } from "../manifest";
+import type { StageOptions } from "../stage-view";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -122,7 +123,15 @@ export function needsReview(row: TrackRow): boolean {
 }
 
 /** Fields only the user changes. Each change raises the track's `rev`, is journaled and can conflict. */
-export const USER_FIELDS = ["tags", "stages", "edits", "excluded", "versionLabel", "reviewedAt"] as const;
+export const USER_FIELDS = [
+  "tags",
+  "stages",
+  "stageParams",
+  "edits",
+  "excluded",
+  "versionLabel",
+  "reviewedAt",
+] as const;
 export type UserField = (typeof USER_FIELDS)[number];
 export type UserFields = Pick<Track, UserField>;
 
@@ -145,6 +154,8 @@ export interface StageStatus {
   live: boolean;
   /** Why the stage cannot run here, shown beside its toggle. */
   hint?: string;
+  /** The stage's parameter choices, for its panel. */
+  options?: StageOptions;
 }
 
 export type StageStatuses = Readonly<Record<keyof Stages, StageStatus>>;
@@ -166,6 +177,8 @@ export interface TrackPatch {
   tags?: TagValues;
   confirm?: TagKey[];
   stages?: Partial<Stages>;
+  /** Replaces the track's stage parameters; `{}` clears them. */
+  stageParams?: StageParams;
   edits?: EditCommand[];
   versionLabel?: string | null;
   reviewed?: boolean;

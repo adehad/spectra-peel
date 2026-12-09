@@ -1,4 +1,12 @@
-import { DEFAULT_STAGES, type Edits, type Stages, type Tags, type Track } from "../manifest";
+import {
+  DEFAULT_STAGES,
+  type Edits,
+  type StageParams,
+  type Stages,
+  type Tags,
+  type Track,
+} from "../manifest";
+import { parseStageParams } from "../stages";
 import { TAG_KINDS, USER_FIELDS, isRecord, isTagKey, type UserField, type UserFields } from "./wire";
 
 export interface FieldChange {
@@ -12,6 +20,7 @@ export interface FieldChange {
 export interface FieldSnapshot {
   readonly tags: Tags;
   readonly stages: Stages;
+  readonly stageParams: StageParams | null;
   readonly edits: Edits | null;
   readonly excluded: boolean | null;
   readonly versionLabel: string | null;
@@ -33,6 +42,7 @@ export function snapshot(track: Track): FieldSnapshot {
   return {
     tags: structuredClone(track.tags),
     stages: structuredClone(track.stages),
+    stageParams: copy(track.stageParams),
     edits: copy(track.edits),
     excluded: copy(track.excluded),
     versionLabel: copy(track.versionLabel),
@@ -44,6 +54,7 @@ export function userFields(track: Track): UserFields {
   return {
     tags: track.tags,
     stages: track.stages,
+    ...(track.stageParams === undefined ? {} : { stageParams: track.stageParams }),
     ...(track.edits === undefined ? {} : { edits: track.edits }),
     ...(track.excluded === undefined ? {} : { excluded: track.excluded }),
     ...(track.versionLabel === undefined ? {} : { versionLabel: track.versionLabel }),
@@ -109,6 +120,10 @@ export function setField(track: Track, field: UserField, value: unknown): void {
       if (!isStages(value)) invalid(field);
       track.stages = structuredClone(value);
       return;
+    case "stageParams":
+      if (value === null) delete track.stageParams;
+      else track.stageParams = parseStageParams(value);
+      return;
     case "edits":
       if (value === null) delete track.edits;
       else if (isEdits(value)) track.edits = structuredClone(value);
@@ -136,6 +151,8 @@ export function setField(track: Track, field: UserField, value: unknown): void {
 export function restore(track: Track, saved: FieldSnapshot): void {
   track.tags = structuredClone(saved.tags);
   track.stages = structuredClone(saved.stages);
+  if (saved.stageParams === null) delete track.stageParams;
+  else track.stageParams = structuredClone(saved.stageParams);
   if (saved.edits === null) delete track.edits;
   else track.edits = structuredClone(saved.edits);
   if (saved.excluded === null) delete track.excluded;

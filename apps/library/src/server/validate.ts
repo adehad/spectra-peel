@@ -1,5 +1,6 @@
 import type { EditCommand } from "../curate";
-import type { Stages } from "../manifest";
+import type { StageParams, Stages } from "../manifest";
+import { parseStageParams } from "../stages";
 import { HttpError } from "./http";
 import {
   STAGE_ROWS,
@@ -122,6 +123,7 @@ const PATCH_KEYS: ReadonlySet<string> = new Set([
   "tags",
   "confirm",
   "stages",
+  "stageParams",
   "edits",
   "versionLabel",
   "reviewed",
@@ -137,6 +139,14 @@ function tagList(value: unknown): TagKey[] {
   });
 }
 
+function stageParamsOf(value: unknown): StageParams {
+  try {
+    return parseStageParams(value);
+  } catch (error) {
+    return bad(error instanceof Error ? error.message : String(error));
+  }
+}
+
 /** `statuses` are the server's current stage statuses; a toggle of a stage that is not live is refused. */
 export function parsePatch(body: unknown, statuses: StageStatuses): PatchRequest {
   const record = object(body, "body");
@@ -146,6 +156,7 @@ export function parsePatch(body: unknown, statuses: StageStatuses): PatchRequest
   if (raw["tags"] !== undefined) patch.tags = parseTagValues(raw["tags"]);
   if (raw["confirm"] !== undefined) patch.confirm = tagList(raw["confirm"]);
   if (raw["stages"] !== undefined) patch.stages = parseStages(raw["stages"], statuses);
+  if (raw["stageParams"] !== undefined) patch.stageParams = stageParamsOf(raw["stageParams"]);
   const edits = raw["edits"];
   if (edits !== undefined) {
     if (!Array.isArray(edits)) bad("edits must be a list");

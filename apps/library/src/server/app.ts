@@ -9,6 +9,7 @@ import type { Journal } from "./journal";
 import { ClientLanes } from "./lanes";
 import { registerMedia } from "./media";
 import { registerRead } from "./read";
+import { registerStages } from "./stage-routes";
 import { staticFiles } from "./static";
 import { registerWrites } from "./writes";
 import { ManifestChangedError, type ManifestStore } from "./store";
@@ -103,6 +104,7 @@ export function createApp(options: AppOptions): App {
   registerCuration(deps);
   registerJobs(deps);
   registerMedia(deps);
+  registerStages(deps);
   if (options.dist !== undefined) router.fallback = staticFiles(options.dist);
   return {
     hub,

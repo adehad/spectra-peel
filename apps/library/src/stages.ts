@@ -162,6 +162,7 @@ export function parseStageParams(value: unknown): StageParams {
     if (!isStageName(stage)) throw new Error(`unknown stage ${stage}`);
     if (!isRecord(params)) throw new Error(`${stage} parameters must be an object`);
     if (PARAMS[stage] === undefined) throw new Error(`${stage} has no parameters`);
+    if (Object.keys(params).length === 0) throw new Error(`${stage} needs at least one parameter`);
     for (const [key, v] of Object.entries(params)) setter(stage, key)(out, v);
   }
   return out;

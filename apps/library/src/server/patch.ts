@@ -57,6 +57,10 @@ function applyParts(manifest: Manifest, track: Track, patch: TrackPatch, now: ()
     }
   }
   if (patch.stages !== undefined) track.stages = { ...track.stages, ...patch.stages };
+  if (patch.stageParams !== undefined) {
+    if (Object.keys(patch.stageParams).length === 0) delete track.stageParams;
+    else track.stageParams = patch.stageParams;
+  }
   for (const command of patch.edits ?? []) {
     dropped.push(...rule(() => applyEdit(track, command)));
   }

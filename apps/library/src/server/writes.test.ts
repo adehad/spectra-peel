@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, inject, it } from "vitest";
@@ -71,16 +71,41 @@ describe("PATCH /api/tracks/:id", () => {
       const tracks = await call(port, "GET", "/api/tracks");
       if (!isTracksResponse(tracks.body)) throw new Error("not a tracks response");
       expect(tracks.body.summary.stages.loudness).toEqual({ live: true });
-      expect(tracks.body.summary.stages.leveller).toEqual({ live: false, hint: "coming later" });
-      expect(await patch(port, fixture.ids.plain, 0, { stages: { leveller: true } })).toEqual({
+      expect(tracks.body.summary.stages.leveller.live).toBe(true);
+      expect(tracks.body.summary.stages.denoise).toEqual({ live: false, hint: "coming later" });
+      expect(await patch(port, fixture.ids.plain, 0, { stages: { denoise: true } })).toEqual({
         status: 400,
-        body: { error: "the leveller stage is not available (coming later)" },
+        body: { error: "the denoise stage is not available (coming later)" },
       });
       expect((await patch(port, fixture.ids.copyA, 0, { versionLabel: "Live" })).status).toBe(200);
       const taken = await patch(port, fixture.ids.copyB, 0, { versionLabel: "live" });
       expect(taken.status).toBe(409);
       expect(taken.body).toMatchObject({ error: "label-taken", owner: fixture.ids.copyA });
       expect((await detailOf(port, fixture.ids.copyB)).row.rev).toBe(0);
+    });
+  });
+
+  it("checks stage params, raises rev when they change, and undoes them", async () => {
+    await withServer(async (port) => {
+      const id = fixture.ids.plain;
+      expect((await patch(port, id, 0, { stageParams: { leveller: { rangeDb: 20 } } })).status).toBe(400);
+      expect(await patch(port, id, 0, { stageParams: { leveller: {} } })).toEqual({
+        status: 400,
+        body: { error: "leveller needs at least one parameter" },
+      });
+      expect(
+        (await patch(port, id, 0, { stageParams: { leveller: { rangeDb: 9, speed: "slow" } } })).status,
+      ).toBe(200);
+      const saved = await detailOf(port, id);
+      expect(saved.row.rev).toBe(1);
+      expect(saved.track.stageParams).toEqual({ leveller: { rangeDb: 9, speed: "slow" } });
+      expect((await call(port, "POST", "/api/undo", { clientId: "desk" })).status).toBe(200);
+      const undone = await detailOf(port, id);
+      expect(undone.track.stageParams).toBeUndefined();
+      expect((await patch(port, id, undone.row.rev, { stageParams: {} })).status).toBe(200);
+      const cleared = await detailOf(port, id);
+      expect(cleared.row.rev).toBe(undone.row.rev);
+      expect(cleared.track.stageParams).toBeUndefined();
     });
   });
 
@@ -200,5 +225,40 @@ describe("POST /api/bulk", () => {
         status: "confirmed",
       });
     });
+  });
+});
+
+describe("GET /api/tracks/:id/leveller", () => {
+  it("serves the envelope that shaped the current output, and 404 for any other", async () => {
+    const paths = copyOut(fixture, join(root, `out-${count++}`));
+    const { port, app, close } = await startOn(paths);
+    try {
+      const id = fixture.ids.plain;
+      const url = `/api/tracks/${id}/leveller`;
+      expect(await call(port, "GET", url)).toEqual({ status: 404, body: { error: "no leveller curve" } });
+      const envelope = `stages/${id}/leveller-k.f32`;
+      mkdirSync(join(paths.out, "stages", id), { recursive: true });
+      writeFileSync(join(paths.out, envelope), new Uint8Array(Float32Array.from([0, -1.5]).buffer));
+      await app.store.mutate((m) => {
+        const t = m.tracks.find((x) => x.id === id);
+        if (t === undefined) throw new Error("no plain");
+        t.stageResults = { leveller: { key: "k", envelope, minDb: -1.5, maxDb: 0, buildKey: "b1" } };
+        t.result = {
+          output: "x.opus",
+          key: "b1",
+          trim: { startSec: 0, endSec: 1 },
+          inputLufs: -20,
+          gainDb: 0,
+          capped: false,
+        };
+      });
+      expect(await call(port, "GET", url)).toEqual({
+        status: 200,
+        body: { hopSec: 0.1, offsetSec: 0.2, gainsDb: [0, -1.5], minDb: -1.5, maxDb: 0 },
+      });
+      expect((await call(port, "GET", "/api/tracks/nope/leveller")).status).toBe(404);
+    } finally {
+      await close();
+    }
   });
 });
