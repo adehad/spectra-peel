@@ -1,6 +1,12 @@
-import { mkdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
-import { LoudnessMeter, PeaksBuilder, Resampler, serializePeaks } from "@spectra-peel/engine";
+import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { basename, join } from "node:path";
+import {
+  LoudnessMeter,
+  PeaksBuilder,
+  Resampler,
+  serializePeaks,
+  type PeaksPyramid,
+} from "@spectra-peel/engine";
 import { CHIME_RATE } from "./chime";
 import { EVENT_WINDOW_SEC, findEvents } from "./events";
 import { PCM_RATE, streamPcm, type Trim } from "./ffmpeg";
@@ -24,6 +30,9 @@ export interface AnalyseRequest {
 
 export const fingerprintFile = (id: string): string => `analysis/${id}.fp.f32`;
 export const peaksFile = (id: string): string => `analysis/${id}.peaks.bin`;
+const outputPeaksPrefix = (id: string): string => `${id}.out-`;
+export const outputPeaksFile = (id: string, key: string): string =>
+  `analysis/${outputPeaksPrefix(id)}${key}.peaks.bin`;
 
 const CHANNELS = 2;
 
@@ -36,6 +45,23 @@ async function writeAtomically(files: readonly (readonly [string, Uint8Array])[]
   } catch (error) {
     await Promise.all(temps.map((temp) => rm(temp, { force: true })));
     throw error;
+  }
+}
+
+/** Writes one build's output peaks and removes the track's others, so it keeps only its current build's. */
+export async function saveOutputPeaks(
+  outDir: string,
+  id: string,
+  key: string,
+  peaks: PeaksPyramid,
+): Promise<void> {
+  const file = join(outDir, outputPeaksFile(id, key));
+  const dir = join(outDir, "analysis");
+  await mkdir(dir, { recursive: true });
+  await writeAtomically([[file, new Uint8Array(serializePeaks(peaks))]]);
+  for (const name of await readdir(dir)) {
+    if (name.startsWith(outputPeaksPrefix(id)) && name !== basename(file))
+      await rm(join(dir, name), { force: true });
   }
 }
 

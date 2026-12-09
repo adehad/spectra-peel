@@ -26,6 +26,7 @@ const DOWNLOAD_FLAGS = ["download-failed", "length-mismatch"] as const;
 export class JobRunner {
   private readonly deps: JobDeps;
   private current: Promise<void> = Promise.resolve();
+  private readonly beside = new Set<Promise<unknown>>();
   private closed = false;
   status: JobStatus | null = null;
 
@@ -45,9 +46,26 @@ export class JobRunner {
     this.current = this.run(status, ids);
   }
 
-  /** Resolves when the running job, if any, has finished. */
-  idle(): Promise<void> {
-    return this.current;
+  /**
+   * Runs per-track work that must not overlap a job's work on the same track. Answers busy while a job runs;
+   * a job started meanwhile waits for it to finish first.
+   */
+  async whileIdle<T>(work: () => Promise<T>): Promise<T> {
+    if (this.closed) throw new HttpError(503, { error: "the server is shutting down" });
+    if (this.status !== null) throw new HttpError(409, { error: "busy", job: this.status });
+    const pending = work();
+    this.beside.add(pending);
+    try {
+      return await pending;
+    } finally {
+      this.beside.delete(pending);
+    }
+  }
+
+  /** Resolves when the running job, if any, and any work started through `whileIdle` have finished. */
+  async idle(): Promise<void> {
+    await this.current;
+    await Promise.allSettled(this.beside);
   }
 
   /** Stops the running job from saving anything more, so nothing is written once the lock is released. */
@@ -62,6 +80,7 @@ export class JobRunner {
   private async run(status: JobStatus, ids: readonly string[] | undefined): Promise<void> {
     const { hub } = this.deps;
     try {
+      await Promise.allSettled(this.beside);
       await this.reloadTemplates();
       if (status.kind === "build") await this.build(status, ids);
       else await this.download(status, ids ?? []);

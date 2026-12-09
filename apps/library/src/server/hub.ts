@@ -24,6 +24,10 @@ export class Hub {
       "cache-control": "no-store",
       connection: "keep-alive",
     });
+    if (req.method === "HEAD") {
+      res.end();
+      return;
+    }
     res.write("retry: 2000\n\n");
     res.write(frame(hello));
     this.clients.add(res);

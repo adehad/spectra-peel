@@ -1,9 +1,9 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
-import { dirname, join, relative as relativeTo, resolve, sep } from "node:path";
-import type { LoudnessResult } from "@spectra-peel/engine";
-import { analyseInput } from "./analyse";
+import { dirname, isAbsolute, join, relative as relativeTo, resolve, sep } from "node:path";
+import { PeaksBuilder, type LoudnessResult } from "@spectra-peel/engine";
+import { analyseInput, saveOutputPeaks } from "./analyse";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
 import { DuckEnvelope, appliedEdits, effectiveTrim, splitDucks } from "./envelope";
 import { PCM_RATE, coverJpeg, encodeOpus, encodeOpusFromPcm, measureLoudness, type Trim } from "./ffmpeg";
@@ -101,6 +101,12 @@ export interface Paths {
   out: string;
 }
 
+/** True when `path` lies strictly inside `dir`, after resolving both; never touches the disk. */
+export function within(dir: string, path: string): boolean {
+  const rel = relativeTo(resolve(dir), resolve(path));
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 export type LoadedTemplates = Awaited<ReturnType<typeof loadTemplates>>;
 
 /** Flags that analysis and builds set, and so the only ones a job result may change. */
@@ -172,15 +178,31 @@ export async function stamp(path: string): Promise<string> {
   }
 }
 
-export async function coverFile(track: Track, paths: Paths): Promise<string> {
+/**
+ * The file a track's cover art comes from: the cover tag, else the collection's shared cover, else the input.
+ * Only files inside the input or output folder qualify; a cover tag pointing anywhere else gives undefined,
+ * checked before the disk is touched, so the tag cannot reach other files or network shares.
+ */
+export async function coverFile(track: Track, paths: Paths): Promise<string | undefined> {
+  const allowed = (path: string): boolean => within(paths.raw, path) || within(paths.out, path);
   const chosen = track.tags.cover?.value;
-  if (chosen !== undefined && (await exists(chosen))) return chosen;
+  if (chosen !== undefined) {
+    const path = resolve(chosen);
+    if (!allowed(path)) return undefined;
+    if (await exists(path)) return path;
+  }
   const collection = track.tags.collection?.value;
   if (collection !== undefined) {
-    const shared = join(coversDir(paths), `${safeFileName(collection)}.jpg`);
-    if (await exists(shared)) return shared;
+    const shared = resolve(coversDir(paths), `${safeFileName(collection)}.jpg`);
+    if (allowed(shared) && (await exists(shared))) return shared;
   }
-  return join(paths.raw, track.raw);
+  const raw = resolve(paths.raw, track.raw);
+  return allowed(raw) ? raw : undefined;
+}
+
+async function coverStamp(track: Track, paths: Paths): Promise<string> {
+  const cover = await coverFile(track, paths);
+  return cover === undefined ? "none" : stamp(cover);
 }
 
 async function trimKey(track: Track, paths: Paths, templates: LoadedTemplates): Promise<string> {
@@ -276,7 +298,7 @@ export async function buildKeyFor(track: Track, ctx: KeyContext, analysis: Analy
   const templateNames = track.stages.chimeTrim ? templates.names : [];
   const stamps = await Promise.all([
     stamp(input),
-    stamp(await coverFile(track, paths)),
+    coverStamp(track, paths),
     ...templateNames.map((name) => stamp(join(templatesDir(paths), `${name}.f32`))),
   ]);
   const { applied } = editPlan(track, analysis);
@@ -289,10 +311,6 @@ export async function buildKeyFor(track: Track, ctx: KeyContext, analysis: Analy
     applied,
     stageKeyParts(track, analysis, ctx),
   );
-}
-
-function isInside(dir: string, path: string): boolean {
-  return resolve(path).startsWith(resolve(dir) + sep);
 }
 
 /** True when either folder is the other or sits inside it; compared lower-cased like `pruneStale`. */
@@ -341,12 +359,13 @@ export async function buildTrack(
   setFlag(track, "silent", silent);
 
   await mkdir(dirname(output), { recursive: true });
-  const art = await coverJpeg(coverSource);
+  const art = coverSource === undefined ? undefined : await coverJpeg(coverSource);
   const part = output.replace(/\.opus$/, ".part.opus");
   // A worker that died mid-build leaves its part file, and its ffmpeg may still hold it open; on Windows
   // this fails the build instead of letting two encoders write one file.
   await rm(part, { force: true });
   const lengthSec = trim.endSec - trim.startSec;
+  let outputPeaks = new PeaksBuilder();
   try {
     const done = await encodeWithPeakCheck(
       { gainDb, ...(limitDbfs === undefined ? {} : { limitDbfs }) },
@@ -364,13 +383,17 @@ export async function buildTrack(
             ...(settings.limitDbfs === undefined ? {} : { limitDbfs: settings.limitDbfs }),
           });
         }
-        return measureLoudness(part, { startSec: 0, endSec: lengthSec + 1 });
+        // Peaks of the decoded output, so they match what the peaks route would decode from the file.
+        const peaks = new PeaksBuilder();
+        outputPeaks = peaks;
+        return measureLoudness(part, { startSec: 0, endSec: lengthSec + 1 }, (planes) => peaks.push(planes));
       },
     );
     const final = done.measured;
     const outputLufs = Number.isFinite(final.integrated) ? final.integrated : null;
     writeTags(part, vorbisTags(track, final.integrated), art);
     await renameReplacing(part, output);
+    await saveOutputPeaks(paths.out, track.id, key, outputPeaks.finish());
     setFlag(track, "peak-over", done.over);
     track.result = {
       output: relative,
@@ -416,7 +439,7 @@ export async function pruneStale(manifest: Manifest, paths: Paths): Promise<stri
     if (
       !entry.isFile() ||
       !entry.name.toLowerCase().endsWith(".opus") ||
-      !isInside(dir, path) ||
+      !within(dir, path) ||
       claimed.has(resolve(path).toLowerCase())
     ) {
       continue;
@@ -425,7 +448,7 @@ export async function pruneStale(manifest: Manifest, paths: Paths): Promise<stri
     removed.push(relativeTo(dir, path).replaceAll("\\", "/"));
   }
   const folders = entries
-    .filter((e) => e.isDirectory() && isInside(dir, join(e.parentPath, e.name)))
+    .filter((e) => e.isDirectory() && within(dir, join(e.parentPath, e.name)))
     .map((e) => join(e.parentPath, e.name))
     .toSorted((a, b) => b.length - a.length);
   for (const folder of folders) {

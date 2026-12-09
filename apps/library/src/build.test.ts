@@ -10,6 +10,7 @@ import {
   MAX_LIMIT_DB,
   buildKeyFor,
   buildTrack,
+  coverFile,
   coversDir,
   encodeWithPeakCheck,
   foldersOverlap,
@@ -20,6 +21,7 @@ import {
   pruneStale,
   stamp,
   vorbisTags,
+  within,
   type BuildContext,
   type EncodeSettings,
   type Paths,
@@ -753,5 +755,48 @@ describe("foldersOverlap", () => {
 
   it("is false for siblings that share a name prefix", () => {
     expect(foldersOverlap(a, join(root, "Raw-out"))).toBe(false);
+  });
+});
+
+describe("within", () => {
+  const dir = join(root, "Raw");
+
+  it("is true only strictly inside the folder", () => {
+    expect(within(dir, join(dir, "a", "b.mp3"))).toBe(true);
+    expect(within(dir, dir)).toBe(false);
+    expect(within(dir, join(dir, "..", "x.mp3"))).toBe(false);
+    expect(within(dir, join(root, "Raw-out", "x.mp3"))).toBe(false);
+  });
+});
+
+const coverPaths: Paths = { raw: join(root, "cover-raw"), out: join(root, "cover-out") };
+
+const withCover = (cover?: string): Track => ({
+  ...base(),
+  tags: {
+    collection: { value: "Shared", status: "confirmed" },
+    ...(cover === undefined ? {} : { cover: { value: cover, status: "confirmed" } }),
+  },
+});
+
+describe("coverFile", () => {
+  it("takes the tag, then the collection's cover, then the input, all inside the two folders", async () => {
+    const tagged = join(coverPaths.out, "mine.jpg");
+    const shared = join(coversDir(coverPaths), "Shared.jpg");
+    mkdirSync(coversDir(coverPaths), { recursive: true });
+    writeFileSync(tagged, "x");
+    expect(await coverFile(withCover(tagged), coverPaths)).toBe(tagged);
+    expect(await coverFile(withCover(join(coverPaths.out, "gone.jpg")), coverPaths)).toBe(
+      join(coverPaths.raw, base().raw),
+    );
+    writeFileSync(shared, "x");
+    expect(await coverFile(withCover(), coverPaths)).toBe(shared);
+  });
+
+  it("gives undefined for a tag outside both folders, existing or not, without falling back", async () => {
+    const outside = join(root, "elsewhere.jpg");
+    writeFileSync(outside, "x");
+    expect(await coverFile(withCover(outside), coverPaths)).toBeUndefined();
+    expect(await coverFile(withCover(String.raw`\\server\share\cover.jpg`), coverPaths)).toBeUndefined();
   });
 });

@@ -237,8 +237,8 @@ export async function measureLoudness(path: string, trim: Trim, stage?: PcmStage
 }
 
 /** Accepts an audio file with an embedded picture or a plain image file. */
-export async function coverJpeg(path: string): Promise<Uint8Array | undefined> {
-  const crop = `crop='min(iw,ih)':'min(iw,ih)',scale=${COVER_SIZE}:${COVER_SIZE}`;
+export async function coverJpeg(path: string, size = COVER_SIZE): Promise<Uint8Array | undefined> {
+  const crop = `crop='min(iw,ih)':'min(iw,ih)',scale=${size}:${size}`;
   try {
     const jpeg = await output(FFMPEG, [
       "-v",

@@ -161,7 +161,10 @@ function decodePart(part: string): string {
   }
 }
 
-/** Patterns are slash-separated; a part starting with `:` captures one non-empty path segment. */
+/**
+ * Patterns are slash-separated; a part starting with `:` captures one non-empty path segment. A HEAD request
+ * runs the GET route; Node sends its headers without the body.
+ */
 export class Router {
   private readonly routes: Route[] = [];
   fallback: Handler | undefined = undefined;
@@ -171,6 +174,13 @@ export class Router {
   }
 
   match(method: string, pathname: string): { handler: Handler; params: Record<string, string> } | undefined {
+    return this.find(method, pathname) ?? (method === "HEAD" ? this.find("GET", pathname) : undefined);
+  }
+
+  private find(
+    method: string,
+    pathname: string,
+  ): { handler: Handler; params: Record<string, string> } | undefined {
     const parts = pathname.split("/");
     for (const route of this.routes) {
       if (route.method !== method || route.parts.length !== parts.length) continue;

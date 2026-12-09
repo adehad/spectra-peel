@@ -7,6 +7,7 @@ import { Hub } from "./hub";
 import { JobRunner, registerJobs } from "./jobs";
 import type { Journal } from "./journal";
 import { ClientLanes } from "./lanes";
+import { registerMedia } from "./media";
 import { registerRead } from "./read";
 import { registerWrites } from "./writes";
 import { ManifestChangedError, type ManifestStore } from "./store";
@@ -98,6 +99,7 @@ export function createApp(options: AppOptions): App {
   registerWrites(deps);
   registerCuration(deps);
   registerJobs(deps);
+  registerMedia(deps);
   return {
     hub,
     store: options.store,
