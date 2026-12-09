@@ -43,13 +43,19 @@ export const threadWorker: SpawnWorker = () => {
   };
 };
 
-/** Runs each job on the calling thread through the same protocol, for runtimes that cannot load the entry. */
+/**
+ * Runs each job on the calling thread through the same protocol, for runtimes that cannot load the entry. A
+ * job cannot be stopped, so `terminate` resolves once the running job has settled.
+ */
 export const inlineWorker: SpawnWorker = () => {
   let listener: (reply: WorkerReply) => void = ignore;
+  let running: Promise<void> = Promise.resolve();
   return {
     post: (message) => {
       const { id } = message;
-      void runTrackJob(structuredClone(message), (line) => listener({ type: "progress", id, line })).then(
+      running = runTrackJob(structuredClone(message), (line) =>
+        listener({ type: "progress", id, line }),
+      ).then(
         (output) => listener({ type: "done", id, output }),
         (error: unknown) => listener(failedReply(id, error)),
       );
@@ -58,7 +64,7 @@ export const inlineWorker: SpawnWorker = () => {
       listener = next;
     },
     onExit: ignore,
-    terminate: () => Promise.resolve(),
+    terminate: () => running,
   };
 };
 

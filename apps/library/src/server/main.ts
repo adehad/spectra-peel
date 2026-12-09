@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { templatesDir, type Paths } from "../build";
 import { loadTemplates } from "../chime";
 import { acquireLock, type ManifestLock } from "../lock";
+import { TrackWorkers, threadWorker, type SpawnWorker } from "../workers";
 import { createApp, type App } from "./app";
 import { sendJson } from "./http";
 import { Journal } from "./journal";
@@ -16,6 +17,8 @@ export interface StartOptions {
   port: number;
   host: string;
   jobs: number;
+  /** How job slots get a worker. Node cannot load the thread entry, so tests under Node pass `inlineWorker`. */
+  spawn?: SpawnWorker;
 }
 
 export interface Running {
@@ -66,6 +69,7 @@ export async function startServer(options: StartOptions): Promise<Running> {
     const store = await ManifestStore.open(manifestFile(options.paths));
     const templates = await loadTemplates(templatesDir(options.paths));
     const journal = await Journal.open(journalFile(options.paths));
+    const workers = new TrackWorkers(options.jobs, options.spawn ?? threadWorker);
     const app = createApp({
       paths: options.paths,
       port: address.port,
@@ -74,6 +78,7 @@ export async function startServer(options: StartOptions): Promise<Running> {
       templates,
       jobs: options.jobs,
       journal,
+      workers,
     });
     handle = app.handle;
     return {
@@ -81,6 +86,8 @@ export async function startServer(options: StartOptions): Promise<Running> {
       lock,
       app,
       close: async () => {
+        app.runner.close();
+        await workers.close();
         await app.close();
         await stop();
         await release();

@@ -13,7 +13,7 @@ function stalled(hub: Hub): ServerResponse {
   const req = new IncomingMessage(new Socket());
   req.method = "GET";
   const res = new ServerResponse(req);
-  hub.attach(req, res, { type: "hello", blocked: false });
+  hub.attach(req, res, { type: "hello", blocked: false, job: null });
   return res;
 }
 

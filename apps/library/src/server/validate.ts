@@ -177,3 +177,18 @@ export function parseBulk(body: unknown): BulkRequest {
 export function parseOrigin(body: unknown): Origin {
   return originOf(object(body, "body"));
 }
+
+/**
+ * Absent means every track; an empty list builds none and only prunes. Duplicates are dropped, so no track
+ * is queued twice in one job.
+ */
+export function parseIds(body: unknown): string[] | undefined {
+  const ids = object(body, "body")["ids"];
+  if (ids === undefined) return undefined;
+  if (!Array.isArray(ids)) bad("ids must be a list of ids");
+  return [...new Set(ids.map((item: unknown) => text(item, "ids", 100)))];
+}
+
+export function parseId(body: unknown): string {
+  return text(object(body, "body")["id"], "id", 100);
+}

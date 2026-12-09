@@ -220,24 +220,80 @@ export interface PatchReply extends TrackDetail {
 export const errorCode = (body: unknown): string | undefined =>
   isRecord(body) && typeof body["error"] === "string" ? body["error"] : undefined;
 
+export type JobKind = "build" | "download";
+
+export interface JobStatus {
+  kind: JobKind;
+  done: number;
+  total: number;
+  failures: number;
+}
+
+export type TrackOutcome = "built" | "unchanged" | "downloaded" | "failed";
+
 export type ServerEvent =
-  | { type: "hello"; blocked: boolean }
+  | { type: "hello"; blocked: boolean; job: JobStatus | null }
   | { type: "manifest"; blocked: boolean }
-  | { type: "changed"; ids: string[]; clientId: string; tabId?: string };
+  | { type: "changed"; ids: string[]; clientId: string; tabId?: string }
+  | { type: "job-start"; kind: JobKind; total: number }
+  | {
+      type: "track";
+      kind: JobKind;
+      id: string;
+      done: number;
+      total: number;
+      outcome: TrackOutcome;
+      error?: string;
+    }
+  | { type: "log"; message: string }
+  | { type: "pruned"; paths: string[] }
+  | { type: "job-done"; kind: JobKind; failures: number };
+
+const isJobKind = (value: unknown): value is JobKind => value === "build" || value === "download";
+
+const isTrackOutcome = (value: unknown): value is TrackOutcome =>
+  value === "built" || value === "unchanged" || value === "downloaded" || value === "failed";
+
+const isTextList = (value: unknown): boolean =>
+  Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
+
+const isJobStatus = (value: unknown): value is JobStatus =>
+  isRecord(value) &&
+  isJobKind(value["kind"]) &&
+  typeof value["done"] === "number" &&
+  typeof value["total"] === "number" &&
+  typeof value["failures"] === "number";
 
 export function isServerEvent(value: unknown): value is ServerEvent {
   if (!isRecord(value)) return false;
   switch (value["type"]) {
     case "hello":
+      return typeof value["blocked"] === "boolean" && (value["job"] === null || isJobStatus(value["job"]));
     case "manifest":
       return typeof value["blocked"] === "boolean";
     case "changed":
       return (
-        Array.isArray(value["ids"]) &&
-        value["ids"].every((id: unknown) => typeof id === "string") &&
+        isTextList(value["ids"]) &&
         typeof value["clientId"] === "string" &&
         (value["tabId"] === undefined || typeof value["tabId"] === "string")
       );
+    case "job-start":
+      return isJobKind(value["kind"]) && typeof value["total"] === "number";
+    case "track":
+      return (
+        isJobKind(value["kind"]) &&
+        typeof value["id"] === "string" &&
+        typeof value["done"] === "number" &&
+        typeof value["total"] === "number" &&
+        isTrackOutcome(value["outcome"]) &&
+        (value["error"] === undefined || typeof value["error"] === "string")
+      );
+    case "log":
+      return typeof value["message"] === "string";
+    case "pruned":
+      return isTextList(value["paths"]);
+    case "job-done":
+      return isJobKind(value["kind"]) && typeof value["failures"] === "number";
     default:
       return false;
   }

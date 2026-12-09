@@ -1,9 +1,10 @@
 import type { Paths } from "../build";
 import { startServer, type Running } from "../server/main";
 import { isServerEvent, type ServerEvent } from "../server/wire";
+import { inlineWorker } from "../workers";
 
 export const startOn = (paths: Paths): Promise<Running> =>
-  startServer({ paths, port: 0, host: "127.0.0.1", jobs: 2 });
+  startServer({ paths, port: 0, host: "127.0.0.1", jobs: 2, spawn: inlineWorker });
 
 export interface Reply {
   status: number;

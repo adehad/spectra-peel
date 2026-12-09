@@ -1,8 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { LoadedTemplates, Paths } from "../build";
+import type { TrackWorkers } from "../workers";
 import { registerCuration } from "./curation";
 import { HttpError, Router, checkHost, checkJson, errorMessage, sendJson } from "./http";
 import { Hub } from "./hub";
+import { JobRunner, registerJobs } from "./jobs";
 import type { Journal } from "./journal";
 import { ClientLanes } from "./lanes";
 import { registerRead } from "./read";
@@ -18,6 +20,7 @@ export interface AppOptions {
   templates: LoadedTemplates;
   jobs: number;
   journal: Journal;
+  workers: TrackWorkers;
 }
 
 /** Shared by every route module. `templates` is replaced when a job reloads them. */
@@ -25,12 +28,15 @@ export interface Deps extends AppOptions {
   hub: Hub;
   router: Router;
   lanes: ClientLanes;
+  runner: JobRunner;
 }
 
 export interface App {
   handle: (req: IncomingMessage, res: ServerResponse) => void;
   hub: Hub;
   store: ManifestStore;
+  runner: JobRunner;
+  /** Waits for the running job, so close the runner and its workers first to end it early. */
   close: () => Promise<void>;
 }
 
@@ -38,7 +44,7 @@ function registerCore(deps: Deps): void {
   const { router, store, hub } = deps;
   router.add("GET", "/api/health", ({ res }) => sendJson(res, 200, { nonce: deps.nonce }));
   router.add("GET", "/api/build/events", ({ req, res }) => {
-    hub.attach(req, res, { type: "hello", blocked: store.blocked });
+    hub.attach(req, res, { type: "hello", blocked: store.blocked, job: deps.runner.status });
   });
 }
 
@@ -84,22 +90,25 @@ async function dispatch(
 export function createApp(options: AppOptions): App {
   const router = new Router();
   const hub = new Hub();
-  const deps: Deps = { ...options, hub, router, lanes: new ClientLanes() };
+  const base = { ...options, hub, router, lanes: new ClientLanes() };
+  const deps: Deps = Object.assign(base, { runner: new JobRunner(base) });
   const unsubscribe = options.store.onBlocked((blocked) => hub.broadcast({ type: "manifest", blocked }));
   registerCore(deps);
   registerRead(deps);
   registerWrites(deps);
   registerCuration(deps);
+  registerJobs(deps);
   return {
     hub,
     store: options.store,
+    runner: deps.runner,
     handle: (req, res) => {
       void dispatch(router, options.port, req, res);
     },
-    close: () => {
+    close: async () => {
+      await deps.runner.idle();
       unsubscribe();
       hub.close();
-      return Promise.resolve();
     },
   };
 }
