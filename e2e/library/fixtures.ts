@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { test as base } from "@playwright/test";
+import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import type { Paths } from "../../apps/library/src/build";
 import { startServer, type Running } from "../../apps/library/src/server/main";
 import { isRecord } from "../../apps/library/src/server/wire";
@@ -10,7 +10,7 @@ import { FIXTURE_RAW, copyOut, type Fixture } from "../../apps/library/src/testi
 import { inlineWorker } from "../../apps/library/src/workers";
 import { fixtureFile } from "./env";
 
-export { expect } from "@playwright/test";
+export { expect };
 
 /** The running copy of the fixture library that one spec file works on. */
 export interface FixtureLibrary {
@@ -98,4 +98,44 @@ export function useFixtureLibrary(): void {
       await removeTree(done.root);
     }
   });
+}
+
+/** The Library tab lists every kept track, whatever the review queue holds. */
+export async function openLibrary(page: Page): Promise<void> {
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "Views" })
+    .getByRole("button", { name: /^Library/ })
+    .click();
+}
+
+async function openRow(page: Page, button: Locator): Promise<string> {
+  const id = await button.getAttribute("data-row");
+  if (id === null) throw new Error("the row button has no track id");
+  const title = (await button.textContent()) ?? "";
+  await button.click();
+  await expect(page.getByRole("region", { name: `Editor for ${title}` })).toBeVisible();
+  return id;
+}
+
+/** Opens the editor for the Library row with this title, and returns the track id. */
+export async function openTrack(page: Page, title: string): Promise<string> {
+  await openLibrary(page);
+  return openRow(page, page.getByRole("button", { name: title, exact: true }));
+}
+
+/** Opens the editor for the first Library row, and returns the track id. */
+export async function openFirstTrack(page: Page): Promise<string> {
+  await openLibrary(page);
+  return openRow(page, page.locator("[data-row]").first());
+}
+
+/**
+ * Rebuilds every changed track from the banner, and waits until this track's row reads built. The table must
+ * be on screen, so this is for the wide layout only.
+ */
+export async function rebuild(page: Page, id: string): Promise<void> {
+  await page.getByRole("button", { name: /^Rebuild changed/ }).click();
+  const row = page.getByRole("row").filter({ has: page.locator(`[data-row="${id}"]`) });
+  await expect(row.getByText("✓ built")).toBeVisible({ timeout: 150_000 });
 }

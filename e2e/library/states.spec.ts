@@ -1,6 +1,6 @@
 import { appendFileSync } from "node:fs";
 import { join } from "node:path";
-import type { APIRequestContext, Page } from "@playwright/test";
+import type { APIRequestContext } from "@playwright/test";
 import {
   TAG_ORDER,
   isTrackDetail,
@@ -8,7 +8,7 @@ import {
   needsReview,
   type TagKey,
 } from "../../apps/library/src/server/wire";
-import { expect, library, test, useFixtureLibrary } from "./fixtures";
+import { expect, library, openLibrary, openTrack, test, useFixtureLibrary } from "./fixtures";
 
 useFixtureLibrary();
 
@@ -36,26 +36,8 @@ async function setTagElsewhere(
   expect(res.ok()).toBe(true);
 }
 
-/** Opens the track in the Library tab and returns its id. */
-async function openInLibrary(page: Page, name: string): Promise<string> {
-  await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "Views" })
-    .getByRole("button", { name: /Library/ })
-    .click();
-  const button = page.getByRole("button", { name, exact: true });
-  const id = await button.getAttribute("data-row");
-  if (id === null) throw new Error(`no row for ${name}`);
-  await button.click();
-  return id;
-}
-
 test("a search with no results says so and clears", async ({ page }) => {
-  await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "Views" })
-    .getByRole("button", { name: /Library/ })
-    .click();
+  await openLibrary(page);
   await page.getByRole("searchbox", { name: "Search" }).fill("zzzz no such track");
   const empty = page.locator(".empty").filter({ hasText: "No tracks match" });
   await expect(empty).toBeVisible();
@@ -67,7 +49,7 @@ test("a value refused because the track moved on stays highlighted until re-appl
   page,
   request,
 }) => {
-  const id = await openInLibrary(page, "Clicky");
+  const id = await openTrack(page, "Clicky");
   let refused = false;
   await page.route("**/api/tracks/*", async (route) => {
     if (route.request().method() === "PATCH" && !refused) {
@@ -95,7 +77,7 @@ test("an unreachable server shows a retrying banner and the typed value is sent 
   page,
   request,
 }) => {
-  const id = await openInLibrary(page, "One");
+  const id = await openTrack(page, "One");
   await page.route("**/api/**", (route) => route.abort());
   const field = page.getByRole("textbox", { name: "Title" });
   await field.fill("One, offline");
@@ -112,7 +94,7 @@ test("a value changed in another tab while this one was offline is not overwritt
   page,
   request,
 }) => {
-  const id = await openInLibrary(page, "Bi Fatima");
+  const id = await openTrack(page, "Bi Fatima");
   // Offline drops the event stream as well, so the other tab's change is not announced to this one.
   await context.setOffline(true);
   const field = page.getByRole("textbox", { name: "Performer" });
@@ -130,7 +112,7 @@ test("a refused value refreshes the track, so a later offline value on it is hel
   page,
   request,
 }) => {
-  const id = await openInLibrary(page, "Bi Fatima");
+  const id = await openTrack(page, "Bi Fatima");
   let refused = false;
   await page.route("**/api/tracks/*", async (route) => {
     if (route.request().method() === "PATCH" && !refused) {
@@ -162,7 +144,7 @@ test("a refused value refreshes the track, so a later offline value on it is hel
 });
 
 test("Use theirs, clicked while the field has focus, keeps the other value", async ({ page, request }) => {
-  const id = await openInLibrary(page, "Clicky");
+  const id = await openTrack(page, "Clicky");
   let refused = false;
   await page.route("**/api/tracks/*", async (route) => {
     if (route.request().method() === "PATCH" && !refused) {
@@ -214,7 +196,7 @@ test("an empty review queue says review is done, with counts", async ({ page, re
 
 /** Leaves the server refusing every write, so it runs last. */
 test("an outside edit stops saving and asks for a restart", async ({ page, request }) => {
-  const id = await openInLibrary(page, "Clicky");
+  const id = await openTrack(page, "Clicky");
   appendFileSync(join(library().paths.out, "manifest.json"), "\n");
   const field = page.getByRole("textbox", { name: "Poet" });
   await field.fill("Imam al-Busiri");

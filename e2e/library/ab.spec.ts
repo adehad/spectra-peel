@@ -1,4 +1,4 @@
-import { expect, library, test, useFixtureLibrary } from "./fixtures";
+import { expect, openTrack, test, useFixtureLibrary } from "./fixtures";
 
 useFixtureLibrary();
 
@@ -6,14 +6,9 @@ test("B is offered once a track is built, level-matched, and Space and B play an
   page,
   request,
 }) => {
-  await page.goto("/");
-  await page
-    .getByRole("navigation", { name: "Views" })
-    .getByRole("button", { name: /Library/ })
-    .click();
+  const id = await openTrack(page, "One");
   const open = page.getByRole("button", { name: "One", exact: true });
   const row = page.getByRole("row").filter({ has: open });
-  await open.click();
   const ab = page.getByRole("group", { name: "Compare input and build" });
   await expect(ab.getByRole("button", { name: /^B / })).toBeDisabled();
 
@@ -26,7 +21,7 @@ test("B is offered once a track is built, level-matched, and Space and B play an
     await released;
     await route.continue();
   });
-  expect((await request.post("/api/build", { data: { ids: [library().ids.plain] } })).status()).toBe(202);
+  expect((await request.post("/api/build", { data: { ids: [id] } })).status()).toBe(202);
   await expect(row.getByText("✓ built")).toBeVisible({ timeout: 30_000 });
 
   await expect(ab.getByRole("button", { name: "B build" })).toBeEnabled();

@@ -29,6 +29,12 @@ test("a bulk edit is previewed, applied, and reaches another tab of the same bro
   await expect(page.getByText("Performer changed on 3 tracks")).toBeVisible();
   await expect(performer).toHaveValue("Burda Ensemble");
   await expect(bar.getByRole("status")).toHaveText("changes 0, skips 0 confirmed");
+
+  await bar.getByRole("textbox", { name: "Value" }).fill("Burda");
+  await expect(bar.getByRole("status")).toHaveText("changes 0, skips 3 confirmed");
+  await bar.getByRole("checkbox", { name: "Include confirmed" }).check();
+  await expect(bar.getByRole("status")).toHaveText("changes 3, skips 0 confirmed");
+
   const clicky = other.getByRole("row").filter({ has: other.getByRole("button", { name: "Clicky" }) });
   await expect(clicky.getByRole("cell", { name: "Burda Ensemble" })).toBeVisible();
 });
