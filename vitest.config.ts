@@ -26,6 +26,7 @@ export default defineConfig({
           root: "apps/library",
           environment: "node",
           include: ["src/**/*.test.ts"],
+          globalSetup: ["src/testing/global-setup.ts"],
           testTimeout: 60_000,
           hookTimeout: 60_000,
         },
