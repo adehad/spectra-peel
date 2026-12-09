@@ -6,6 +6,7 @@ import {
   type JobStatus,
   type Summary,
   type TagKey,
+  type TagValue,
   type TrackRow,
 } from "../../src/server/wire";
 
@@ -20,11 +21,15 @@ export interface Filters {
 
 export const NO_FILTERS: Filters = { text: "", collection: "", state: "", flag: "" };
 
-/** A field value typed but not yet saved. `conflict` marks one the server refused because the track moved on. */
+/**
+ * A field value typed but not yet saved. `base` is the saved value when typing began, `null` for no tag.
+ * `conflict` marks one whose saved value moved on since, so it is only sent when the user re-applies it.
+ */
 export interface Draft {
   id: string;
   key: TagKey;
   text: string;
+  base: TagValue | null;
   conflict: boolean;
 }
 

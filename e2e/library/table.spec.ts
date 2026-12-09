@@ -26,7 +26,7 @@ test("an estimated dot shows its confidence on hover, and clicking a cell opens 
 const pageOverflow = (page: Page): Promise<number> =>
   page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
 
-test("the page does not scroll when the table overflows its own scroller", async ({ page }) => {
+test("the page does not scroll when the table or the editor overflows its own scroller", async ({ page }) => {
   await page.setViewportSize({ width: 1200, height: 200 });
   await page.goto("/");
   await page
@@ -35,5 +35,11 @@ test("the page does not scroll when the table overflows its own scroller", async
     .click();
   const wrap = page.locator(".table-wrap");
   await expect.poll(() => wrap.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
+  expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
+
+  await page.setViewportSize({ width: 1200, height: 700 });
+  await page.locator("[data-row]").first().click();
+  const drawer = page.locator(".drawer");
+  await expect.poll(() => drawer.evaluate((el) => el.scrollHeight > el.clientHeight)).toBe(true);
   expect(await pageOverflow(page)).toBeLessThanOrEqual(0);
 });

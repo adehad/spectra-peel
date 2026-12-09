@@ -1,3 +1,4 @@
+import type { BuildResult } from "../../src/manifest";
 import type { TrackRow } from "../../src/server/wire";
 
 /** "m:ss.f", rounded to `digits` decimals before splitting so 59.96 reads "1:00.0". */
@@ -28,3 +29,21 @@ const baseName = (raw: string): string => raw.split("/").at(-1) ?? raw;
 /** The title, else the Arabic title, else the input's file name. */
 export const rowTitle = (row: Pick<TrackRow, "tags" | "raw">): string =>
   row.tags.title?.value ?? row.tags.titleArabic?.value ?? baseName(row.raw);
+
+const measured = (value: number | null | undefined, unit: string): string[] =>
+  value === undefined || value === null ? [] : [`${value.toFixed(1)} ${unit}`];
+
+/**
+ * What the drawer says about a build. A result built before output loudness was measured has neither
+ * `outputLufs` nor `truePeakDbtp`; `null` in them means the output was silent.
+ */
+export function buildFacts(result: BuildResult, flags: readonly string[]): string[] {
+  const unmeasured = result.outputLufs === undefined && result.truePeakDbtp === undefined;
+  return [
+    ...(result.outputLufs === null ? ["silent"] : measured(result.outputLufs, "LUFS")),
+    ...measured(result.truePeakDbtp, "dBTP"),
+    ...(unmeasured ? [`gain ${formatDb(result.gainDb)}`, "rebuild to measure the output"] : []),
+    ...(result.limitDb === undefined ? [] : [`limiter ${result.limitDb.toFixed(1)} dB`]),
+    ...(flags.includes("peak-over") ? ["peak over −1 dBTP"] : []),
+  ];
+}

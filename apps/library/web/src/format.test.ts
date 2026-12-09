@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatDb, formatTime, parseTime } from "./format";
+import type { BuildResult } from "../../src/manifest";
+import { buildFacts, formatDb, formatTime, parseTime } from "./format";
 
 describe("formatTime", () => {
   it("writes minutes and padded seconds", () => {
@@ -27,5 +28,24 @@ describe("formatDb", () => {
     expect(formatDb(-8)).toBe("−8.0 dB");
     expect(formatDb(3.24)).toBe("+3.2 dB");
     expect(formatDb(0)).toBe("0.0 dB");
+  });
+});
+
+describe("buildFacts", () => {
+  const result: BuildResult = {
+    output: "a.opus",
+    key: "k",
+    trim: { startSec: 0, endSec: 10 },
+    inputLufs: -20,
+    gainDb: 4,
+    capped: false,
+  };
+
+  it("lists output loudness, peak and limiter, says when the output is silent, and asks to measure an old build", () => {
+    expect(
+      buildFacts({ ...result, outputLufs: -16.04, truePeakDbtp: -1.52, limitDb: 2 }, ["peak-over"]),
+    ).toEqual(["-16.0 LUFS", "-1.5 dBTP", "limiter 2.0 dB", "peak over −1 dBTP"]);
+    expect(buildFacts({ ...result, outputLufs: null, truePeakDbtp: null }, [])).toEqual(["silent"]);
+    expect(buildFacts(result, [])).toEqual(["gain +4.0 dB", "rebuild to measure the output"]);
   });
 });

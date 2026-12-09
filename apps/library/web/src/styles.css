@@ -380,3 +380,221 @@ select {
   background: var(--error-bg);
   color: var(--danger);
 }
+
+.drawer {
+  position: relative;
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  border-top: 2px solid var(--edge);
+  background: var(--bg);
+  overflow: auto;
+}
+
+.resizer {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  width: 100%;
+  height: 16px;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid var(--edge);
+  border-radius: 0;
+  background: var(--panel);
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.resizer::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  width: 40px;
+  height: 3px;
+  margin-left: -20px;
+  border-radius: 2px;
+  background: var(--dim);
+}
+
+/* Reaches into the editor's top padding, so the drag target is 24 px tall. */
+.resizer::after {
+  content: "";
+  position: absolute;
+  inset: 0 0 -8px;
+}
+
+.resizer:focus-visible {
+  outline-offset: -2px;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px 12px;
+}
+
+.editor-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 16px;
+}
+
+.editor-head h2 {
+  margin: 0;
+  font-size: 1.1rem;
+}
+
+.hint,
+.keys {
+  margin: 0;
+  color: var(--dim);
+}
+
+.wave {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.strip {
+  margin: 0;
+  position: relative;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+.strip.overview {
+  height: 48px;
+}
+
+.strip.zoom {
+  height: 140px;
+}
+
+.strip-canvas,
+.strip-head {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.strip-head {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.marker {
+  position: absolute;
+  top: 0;
+  width: 24px;
+  height: 24px;
+  min-height: 0;
+  margin-left: -12px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+.marker::before {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-top: 12px solid var(--marker);
+  border-right: 7px solid transparent;
+  border-left: 7px solid transparent;
+}
+
+.marker.handled::before {
+  border-top-color: var(--marker-done);
+}
+
+.marker.selected::before {
+  border-top-width: 18px;
+}
+
+.zoom-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.no-audio {
+  align-items: flex-start;
+  padding: 12px;
+  border: 1px dashed var(--edge);
+  border-radius: 4px;
+}
+
+.no-audio p {
+  margin: 0;
+}
+
+.editor-body {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 24px;
+}
+
+.stages {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+
+.stage label.inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+}
+
+.stage .disabled {
+  color: var(--dim);
+}
+
+.tags {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 8px 12px;
+}
+
+.tag {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tag label {
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.tag.readonly output {
+  padding: 4px 0;
+}
+
+.tag.unsaved input {
+  border-color: var(--amber);
+}
+
+.tag.conflict input {
+  border-width: 2px;
+  border-color: var(--danger);
+  background: var(--error-bg);
+}

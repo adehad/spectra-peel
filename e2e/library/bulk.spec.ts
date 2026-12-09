@@ -16,12 +16,18 @@ test("a bulk edit is previewed, applied, and reaches another tab of the same bro
   for (const title of ["One", "Clicky", "Bi Fatima"]) {
     await page.getByRole("checkbox", { name: `Select ${title}` }).check();
   }
+  await page.getByRole("button", { name: "Clicky", exact: true }).click();
+  const performer = page.getByRole("region", { name: "Editor for Clicky" }).getByRole("textbox", {
+    name: "Performer",
+  });
+  await expect(performer).toHaveValue("");
   const bar = page.getByRole("region", { name: "Bulk edit" });
   await bar.getByRole("combobox", { name: "Field" }).selectOption("performer");
   await bar.getByRole("textbox", { name: "Value" }).fill("Burda Ensemble");
   await expect(bar.getByRole("status")).toHaveText("changes 3, skips 0 confirmed");
   await bar.getByRole("button", { name: "Apply" }).click();
   await expect(page.getByText("Performer changed on 3 tracks")).toBeVisible();
+  await expect(performer).toHaveValue("Burda Ensemble");
   await expect(bar.getByRole("status")).toHaveText("changes 0, skips 0 confirmed");
   const clicky = other.getByRole("row").filter({ has: other.getByRole("button", { name: "Clicky" }) });
   await expect(clicky.getByRole("cell", { name: "Burda Ensemble" })).toBeVisible();

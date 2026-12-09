@@ -1,7 +1,18 @@
-import type { FieldCount, TagKey, TrackDetail, TrackRow } from "../../src/server/wire";
-import { OfflineError, api, clientId } from "./api";
+import type { DroppedEdit } from "../../src/curate";
+import {
+  TAG_LABELS,
+  TAG_ORDER,
+  type FieldCount,
+  type SkippedChange,
+  type TagKey,
+  type TagValue,
+  type TrackDetail,
+  type TrackPatch,
+  type TrackRow,
+} from "../../src/server/wire";
+import { ApiError, OfflineError, api, clientId } from "./api";
 import { viewIds } from "./filters";
-import { useLibrary, type Filters, type Tab } from "./store";
+import { draftKey, useLibrary, type Draft, type Filters, type Tab } from "./store";
 import { parseTag } from "./tags";
 
 export function notify(text: string): void {
@@ -129,4 +140,199 @@ export async function bulkEdit(
 /** Builds the listed tracks only, so a rebuild skips those already built. */
 export async function startBuild(ids: readonly string[]): Promise<void> {
   await api.build(ids);
+}
+
+/** `dropped` is set when a re-apply left ducks or ignores with no event in the new input. */
+export type PatchOutcome =
+  | { ok: true; dropped?: DroppedEdit[] }
+  | { ok: false; kind: "stale" | "offline" | "error"; message: string };
+
+const chains = new Map<string, Promise<unknown>>();
+
+/** Patches to one track run one after another, so each sends the rev the previous one returned. */
+export function patchTrack(id: string, patch: TrackPatch): Promise<PatchOutcome> {
+  const run = async (): Promise<PatchOutcome> => {
+    const rev = useLibrary.getState().rows.get(id)?.rev;
+    if (rev === undefined) return { ok: false, kind: "error", message: `no track ${id}` };
+    try {
+      const reply = await api.patch(id, { clientId: clientId(), rev, patch });
+      applyDetail(reply);
+      return reply.dropped === undefined ? { ok: true } : { ok: true, dropped: reply.dropped };
+    } catch (error) {
+      if (error instanceof OfflineError) return { ok: false, kind: "offline", message: errorText(error) };
+      if (error instanceof ApiError && error.code === "stale") {
+        await refreshTrack(id).catch(() => undefined);
+        return {
+          ok: false,
+          kind: "stale",
+          message: "This track changed elsewhere; your values are kept to re-apply",
+        };
+      }
+      return { ok: false, kind: "error", message: errorText(error) };
+    }
+  };
+  const next = (chains.get(id) ?? Promise.resolve()).then(run, run);
+  chains.set(id, next);
+  return next;
+}
+
+export function reportOutcome(outcome: PatchOutcome): void {
+  if (!outcome.ok) notify(outcome.message);
+}
+
+function updateDrafts(update: (drafts: Map<string, Draft>) => void): void {
+  useLibrary.setState((s) => {
+    const drafts = new Map(s.drafts);
+    update(drafts);
+    return { drafts };
+  });
+}
+
+const savedValue = (id: string, key: TagKey): TagValue | null =>
+  useLibrary.getState().details.get(id)?.tags[key]?.value ?? null;
+
+export function setDraft(id: string, key: TagKey, text: string): void {
+  updateDrafts((drafts) => {
+    const k = draftKey(id, key);
+    const kept = drafts.get(k);
+    drafts.set(k, {
+      id,
+      key,
+      text,
+      base: kept === undefined ? savedValue(id, key) : kept.base,
+      conflict: kept?.conflict ?? false,
+    });
+  });
+}
+
+function markConflict(k: string): void {
+  updateDrafts((drafts) => {
+    const kept = drafts.get(k);
+    if (kept !== undefined) drafts.set(k, { ...kept, conflict: true });
+  });
+}
+
+/**
+ * Saves a typed value. It stays a draft while the server is unreachable. It becomes a conflict, and is not
+ * sent, when the saved value changed elsewhere since typing began or the track moved on during the save;
+ * a conflict is sent only when committed again, so the user can re-apply it over the fresh values.
+ */
+export async function commitDraft(id: string, key: TagKey): Promise<void> {
+  const k = draftKey(id, key);
+  const draft = useLibrary.getState().drafts.get(k);
+  if (draft === undefined) return;
+  let value: TagValue | null;
+  try {
+    value = parseTag(key, draft.text);
+  } catch (error) {
+    notify(errorText(error));
+    return;
+  }
+  const current = useLibrary.getState().details.get(id)?.tags[key];
+  if (!draft.conflict && (current?.value ?? null) !== draft.base) {
+    markConflict(k);
+    notify(`${TAG_LABELS[key]} changed elsewhere; your value is kept to re-apply`);
+    return;
+  }
+  const same =
+    value === null ? current === undefined : current?.value === value && current.status === "confirmed";
+  if (same && !draft.conflict) {
+    updateDrafts((drafts) => {
+      drafts.delete(k);
+    });
+    return;
+  }
+  const outcome = await patchTrack(id, { tags: { [key]: value } });
+  if (outcome.ok) {
+    updateDrafts((drafts) => {
+      const kept = drafts.get(k);
+      if (kept === undefined) return;
+      if (kept.text === draft.text) drafts.delete(k);
+      else drafts.set(k, { ...kept, base: value, conflict: false });
+    });
+  } else if (outcome.kind === "stale") {
+    markConflict(k);
+  } else if (outcome.kind === "error") {
+    notify(outcome.message);
+  }
+}
+
+export async function flushDrafts(id?: string): Promise<void> {
+  const pending = [...useLibrary.getState().drafts.values()].filter(
+    (d) => (id === undefined || d.id === id) && !d.conflict,
+  );
+  await Promise.all(pending.map((d) => commitDraft(d.id, d.key)));
+}
+
+function nextRow(id: string): string | null {
+  const { frozen, rows } = useLibrary.getState();
+  const visible = frozen.filter((i) => rows.has(i));
+  const at = visible.indexOf(id);
+  return at < 0 ? null : (visible[at + 1] ?? null);
+}
+
+export const tagInputId = (key: TagKey): string => `tag-${key}`;
+
+/**
+ * Confirms every remaining estimated tag and records the review; events are left as they are. A typed value
+ * that could not be saved (it does not parse, it conflicts, or the server is unreachable) stops it, and
+ * focus goes to that field.
+ */
+export async function confirmAndNext(id: string): Promise<void> {
+  await flushDrafts(id);
+  const { drafts } = useLibrary.getState();
+  const left = TAG_ORDER.find((key) => drafts.has(draftKey(id, key)));
+  if (left !== undefined) {
+    if (drafts.get(draftKey(id, left))?.conflict === true) {
+      notify(`${TAG_LABELS[left]} changed elsewhere; re-apply or change it before confirming`);
+    }
+    document.getElementById(tagInputId(left))?.focus();
+    return;
+  }
+  const row = useLibrary.getState().rows.get(id);
+  if (row === undefined) return;
+  const confirm = TAG_ORDER.filter((key) => row.tags[key]?.status === "estimated");
+  const outcome = await patchTrack(id, { confirm, reviewed: true });
+  if (!outcome.ok) {
+    notify(outcome.message);
+    return;
+  }
+  const next = nextRow(id);
+  if (next === null) {
+    notify("That was the last row in this view");
+    return;
+  }
+  openTrack(next);
+  focusRow(next);
+}
+
+/** "title and edits", naming each skipped field once whatever the track. */
+function skippedText(skipped: readonly SkippedChange[]): string {
+  const names = [...new Set(skipped.map((s) => s.field.replace(/^tags\./, "")))];
+  return names.length === 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
+}
+
+export async function undo(): Promise<void> {
+  try {
+    const { rows, skipped } = await api.undo();
+    applyRows(rows);
+    await refreshOpen(rows);
+    const done =
+      rows.length === 0 ? "Undone" : `Undone on ${rows.length} track${rows.length === 1 ? "" : "s"}`;
+    notify(skipped.length === 0 ? done : `${done}; ${skippedText(skipped)} changed since and kept`);
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 404) notify("Nothing to undo");
+    else if (error instanceof ApiError && error.code === "changed") {
+      notify("Can't undo that edit: its fields changed since. Undo again for the edit before it");
+    } else notify(errorText(error));
+  }
+}
+
+export async function retryDownload(id: string): Promise<void> {
+  try {
+    await api.download(id);
+    notify("Downloading the source again");
+  } catch (error) {
+    notify(errorText(error));
+  }
 }

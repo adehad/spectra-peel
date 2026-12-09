@@ -2,7 +2,9 @@ import { useEffect, useMemo } from "react";
 import { needsReview } from "../../src/server/wire";
 import { errorText, loadAll, notify, setTab } from "./actions";
 import { BuildBanner } from "./BuildBanner";
+import { Drawer } from "./Drawer";
 import { connect } from "./events";
+import { useKeys } from "./keys";
 import { Notice } from "./Notice";
 import { useLibrary, type Tab } from "./store";
 import { TracksView } from "./TracksView";
@@ -31,10 +33,12 @@ export function App() {
   const loaded = useLibrary((s) => s.loaded);
   const rows = useLibrary((s) => s.rows);
   const reviewCount = useMemo(() => [...rows.values()].filter(needsReview).length, [rows]);
+  const openId = useLibrary((s) => s.openId);
   useEffect(() => {
     void loadAll().catch((error: unknown) => notify(errorText(error)));
     return connect();
   }, []);
+  useKeys();
   return (
     <div className="app">
       <header className="top">
@@ -44,7 +48,10 @@ export function App() {
         </nav>
         <BuildBanner />
       </header>
-      <main className="view">{loaded ? <TracksView /> : <p className="empty">Loading the library…</p>}</main>
+      <main className="view">
+        {loaded ? <TracksView /> : <p className="empty">Loading the library…</p>}
+        {loaded && openId !== null && <Drawer id={openId} />}
+      </main>
       <Notice />
     </div>
   );
