@@ -91,6 +91,7 @@ select {
   border: 1px solid var(--edge);
   border-radius: 6px;
   min-height: 28px;
+  box-sizing: border-box;
 }
 
 button {
@@ -314,4 +315,68 @@ select {
 
 .flags {
   color: var(--dim);
+}
+
+.banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-inline-start: auto;
+  padding: 4px 10px;
+  border: 1px solid var(--banner-edge);
+  border-radius: 6px;
+  background: var(--banner);
+}
+
+.banner .est {
+  margin-inline: 0 2px;
+}
+
+.bulk {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  margin: 0 12px 8px;
+  padding: 8px;
+  border: 1px dashed var(--edge);
+  border-radius: 6px;
+}
+
+.bulk label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.bulk label.inline {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  color: inherit;
+  font-size: inherit;
+}
+
+.bulk > strong,
+.bulk-preview {
+  display: flex;
+  align-items: center;
+  min-height: 28px;
+}
+
+.bulk-preview {
+  font-variant-numeric: tabular-nums;
+}
+
+.error {
+  flex-basis: 100%;
+  margin: 0;
+  padding: 4px 8px;
+  border-radius: 4px;
+  background: var(--error-bg);
+  color: var(--danger);
 }

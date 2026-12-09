@@ -36,6 +36,9 @@ export function clientId(): string {
   }
 }
 
+/** Names this page load, so it can skip the `changed` events of its own writes but not those of other tabs. */
+export const tabId: string = newId();
+
 export class ApiError extends Error {
   readonly status: number;
   readonly body: unknown;
@@ -114,13 +117,13 @@ export const api = {
   track: async (id: string): Promise<TrackDetail> =>
     checked(isTrackDetail, await call("GET", `/api/tracks/${seg(id)}`), "track"),
   patch: async (id: string, request: PatchRequest): Promise<PatchReply> =>
-    checked(isPatchReply, await call("PATCH", `/api/tracks/${seg(id)}`, request), "patch"),
+    checked(isPatchReply, await call("PATCH", `/api/tracks/${seg(id)}`, { ...request, tabId }), "patch"),
   bulk: async (request: BulkRequest): Promise<BulkResult> =>
-    checked(isBulkResult, await call("POST", "/api/bulk", request), "bulk"),
+    checked(isBulkResult, await call("POST", "/api/bulk", { ...request, tabId }), "bulk"),
   undo: async (): Promise<UndoResponse> =>
-    checked(isUndoResponse, await call("POST", "/api/undo", { clientId: clientId() }), "undo"),
-  build: async (ids?: readonly string[]): Promise<void> => {
-    await call("POST", "/api/build", ids === undefined ? {} : { ids });
+    checked(isUndoResponse, await call("POST", "/api/undo", { clientId: clientId(), tabId }), "undo"),
+  build: async (ids: readonly string[]): Promise<void> => {
+    await call("POST", "/api/build", { ids });
   },
   download: async (id: string): Promise<void> => {
     await call("POST", "/api/download", { id });

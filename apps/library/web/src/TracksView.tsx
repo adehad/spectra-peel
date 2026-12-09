@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import type { BuildState, TrackRow } from "../../src/server/wire";
 import { refreshView, setFilters } from "./actions";
+import { BulkBar } from "./BulkBar";
 import { dimmed, filtersActive, optionsOf } from "./filters";
 import { NO_FILTERS, useLibrary, type Filters } from "./store";
 import { Table } from "./Table";
@@ -75,6 +76,7 @@ export function TracksView() {
   return (
     <section className="tracks-view" aria-label={name}>
       <FilterBar filters={filters} options={options} />
+      <BulkBar />
       <p className="queue-note">
         <span aria-live="polite">
           {tab === "review"
