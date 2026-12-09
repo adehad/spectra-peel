@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import {
   DEFAULT_STAGES,
+  MAQAM_FAMILIES,
   buildKey,
   bumpRev,
+  levellerParams,
   loadManifest,
   mergeField,
   mergeTags,
@@ -267,5 +269,38 @@ describe("bumpRev", () => {
     bumpRev(t);
     bumpRev(t);
     expect(t.rev).toBe(2);
+  });
+});
+
+describe("stage fields and maqam families", () => {
+  it("fills leveller defaults under the user's values", () => {
+    const t = track();
+    expect(levellerParams(t)).toEqual({ rangeDb: 6, speed: "medium" });
+    t.stageParams = { leveller: { rangeDb: 4, speed: "slow" } };
+    expect(levellerParams(t)).toEqual({ rangeDb: 4, speed: "slow" });
+  });
+
+  it("knows the eight maqam families", () => {
+    expect(MAQAM_FAMILIES).toHaveLength(8);
+    expect(MAQAM_FAMILIES).toContain("Bayati");
+  });
+
+  it("round-trips stage params and stage results", async () => {
+    const path = join(dir, "stages.json");
+    const t = track();
+    t.stageParams = { leveller: { rangeDb: 9, speed: "fast" } };
+    t.stageResults = { leveller: { key: "k", envelope: "stages/x/leveller-k.f32", minDb: -2, maxDb: 5 } };
+    t.analysis = {
+      inputStamp: "in:1:1",
+      trimKey: "off",
+      trim: { startSec: 0, endSec: 60 },
+      integratedLufs: -20,
+      truePeakDbtp: -3,
+      events: [],
+      fingerprint: "analysis/x.fp.f32",
+    };
+    const m = newManifest([t]);
+    await saveManifest(path, m);
+    expect(await loadManifest(path)).toEqual(m);
   });
 });

@@ -44,6 +44,72 @@ export const DEFAULT_STAGES: Stages = {
   singerSplit: false,
 };
 
+export type LevellerSpeed = "slow" | "medium" | "fast";
+
+export interface LevellerParams {
+  /** Largest boost or cut, in dB. */
+  rangeDb: number;
+  speed: LevellerSpeed;
+}
+
+export interface DenoiseParams {
+  /** Attenuation limit in dB; null is unlimited. */
+  limitDb: number | null;
+}
+
+export interface SingerSplitParams {
+  people: number;
+  /** Voice index in the split result; null until the user picks one. */
+  lead: number | null;
+  leadGainDb: number;
+}
+
+/** User-owned. A missing entry means that stage's defaults. */
+export interface StageParams {
+  leveller?: LevellerParams;
+  denoise?: DenoiseParams;
+  singerSplit?: SingerSplitParams;
+}
+
+export const LEVELLER_DEFAULTS: LevellerParams = { rangeDb: 6, speed: "medium" };
+
+export function levellerParams(track: Track): LevellerParams {
+  return { ...LEVELLER_DEFAULTS, ...track.stageParams?.leveller };
+}
+
+export interface LevellerResult {
+  key: string;
+  /** Relative to the output root: float32 gains in dB, one per 100 ms on the output timeline. */
+  envelope: string;
+  minDb: number;
+  maxDb: number;
+}
+
+/** Pipeline-owned: written by stage runs and builds only, never bumps `rev`. */
+export interface StageResults {
+  leveller?: LevellerResult;
+}
+
+export const MAQAM_FAMILIES = [
+  "Rast",
+  "Bayati",
+  "Sikah",
+  "Hijaz",
+  "Saba",
+  "Nahawand",
+  "Ajam",
+  "Kurd",
+] as const;
+export type MaqamFamily = (typeof MAQAM_FAMILIES)[number];
+
+export type TonicSource = "final" | "drone" | "histogram";
+
+export interface TonicCandidate {
+  /** Cents above the pitch tracker's lowest frequency, not folded, so the octave is kept. */
+  cents: number;
+  source: TonicSource;
+}
+
 export interface Download {
   file: string;
   durationSec: number;
@@ -129,7 +195,7 @@ export interface Track {
   tags: Tags;
   stages: Stages;
   result?: BuildResult;
-  /** Bumped only when a user-owned field changes: tags, stages, edits, excluded, versionLabel, reviewedAt. */
+  /** Bumped only when a user-owned field changes: tags, stages, stageParams, edits, excluded, versionLabel, reviewedAt. */
   rev: number;
   excluded?: boolean;
   versionLabel?: string;
@@ -137,6 +203,8 @@ export interface Track {
   analysis?: Analysis;
   reviewedAt?: string;
   buildError?: string;
+  stageParams?: StageParams;
+  stageResults?: StageResults;
   flags: string[];
 }
 
