@@ -47,12 +47,13 @@ import { scan } from "./scan";
 import { applyStageSettings, formatStages, pruneStages } from "./stages";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";
+import { TRIAL_MIN_TRACKS, exportTrial, parseAt } from "./trial";
 import { withWorkers } from "./workers";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
   "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
-  "groups, build, stages, maqam, drop, undrop, edit, label, show, status";
+  "groups, build, stages, maqam, trial, drop, undrop, edit, label, show, status";
 const EDIT_USAGE =
   "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
   "ignore|unset <eventId> | reapply|discard";
@@ -79,6 +80,8 @@ const { values, positionals } = parseArgs({
     take: { type: "string" },
     retain: { type: "string" },
     labels: { type: "string" },
+    ids: { type: "string" },
+    at: { type: "string" },
   },
 });
 const paths: Paths = { raw: resolve(values.raw), out: resolve(values.out) };
@@ -203,6 +206,8 @@ function count(m: Manifest, pred: (t: Track) => boolean): number {
   return m.tracks.filter(pred).length;
 }
 
+const TRIAL_USAGE =
+  "usage: trial split export --ids a,b,c,d,e [--at id=sec,...] (--at is seconds into the raw file)";
 const MAQAM_USAGE = "usage: maqam labels export <file.csv> | maqam eval --labels <file.csv>";
 
 async function exportLabels(file: string): Promise<void> {
@@ -520,6 +525,35 @@ async function main(): Promise<void> {
       if (sub === "labels" && verb === "export" && file !== undefined) return exportLabels(file);
       if (sub === "eval" && values.labels !== undefined) return evalLabels(values.labels);
       throw new Error(MAQAM_USAGE);
+    }
+    case "trial": {
+      const [kind, sub] = args;
+      if (kind !== "split" || sub !== "export") throw new Error(TRIAL_USAGE);
+      const ids = (values.ids ?? "")
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0);
+      if (ids.length === 0)
+        throw new Error("--ids is required: the crowd recordings to try, comma-separated");
+      if (ids.length < TRIAL_MIN_TRACKS) {
+        console.warn(`the trial is judged on ${TRIAL_MIN_TRACKS} recordings; ${ids.length} given`);
+      }
+      const m = await loadManifest(manifestPath);
+      const entries = await exportTrial(
+        ids.map((id) => findTrack(m, id)),
+        paths,
+        parseAt(values.at),
+      );
+      for (const e of entries) console.log(`${e.id} from ${e.startSec} s -> ${e.file}`);
+      console.log(
+        [
+          "",
+          "For each excerpt: import it into the Spectra Peel PWA, run People with the voice count you hear,",
+          "raise the lead's layer about +6 dB against the rest and compare with the original.",
+          "Then say go or no-go for the singer-split stage.",
+        ].join("\n"),
+      );
+      return;
     }
     case "status": {
       const m = await loadManifest(manifestPath);

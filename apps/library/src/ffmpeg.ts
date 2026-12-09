@@ -323,6 +323,40 @@ export async function encodeOpus(req: {
   );
 }
 
+/** 48 kHz stereo 24-bit FLAC of the trimmed input, without the source's tags or pictures. */
+export async function cutFlac(input: string, outFile: string, trim: Trim): Promise<void> {
+  await run(
+    FFMPEG,
+    [
+      "-v",
+      "error",
+      "-y",
+      "-ss",
+      String(trim.startSec),
+      "-to",
+      String(trim.endSec),
+      "-i",
+      input,
+      "-map",
+      "0:a:0",
+      "-map_metadata",
+      "-1",
+      "-map_chapters",
+      "-1",
+      "-ac",
+      "2",
+      "-ar",
+      String(PCM_RATE),
+      "-c:a",
+      "flac",
+      "-sample_fmt",
+      "s32",
+      outFile,
+    ],
+    () => undefined,
+  );
+}
+
 function exited(child: ChildProcess): Promise<void> {
   let stderr = "";
   child.stderr?.on("data", (chunk: Buffer) => {
