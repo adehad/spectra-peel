@@ -1,4 +1,6 @@
 import type { DroppedEdit } from "../../src/curate";
+import type { Stages } from "../../src/manifest";
+import { stageParamPatch, type StageOptions } from "../../src/stage-view";
 import {
   TAG_LABELS,
   TAG_ORDER,
@@ -183,17 +185,23 @@ const STALE_MESSAGE = "Not saved: this track changed elsewhere, so it now shows 
 const OFFLINE_MESSAGE = "Not saved: the server is unreachable";
 
 /**
- * Patches to one track run one after another, so each sends the rev the previous one returned. `stillValid`
- * runs in turn, just before sending; when it says no, nothing is sent and the outcome is `stale`.
+ * Patches to one track run one after another, so each sends the rev the previous one returned. A function
+ * `patch` is called in turn, just before sending, so it can build on what the patches before it saved.
+ * `stillValid` runs at the same point; when it says no, nothing is sent and the outcome is `stale`.
  */
-export function patchTrack(id: string, patch: TrackPatch, stillValid?: () => boolean): Promise<PatchOutcome> {
+export function patchTrack(
+  id: string,
+  patch: TrackPatch | (() => TrackPatch),
+  stillValid?: () => boolean,
+): Promise<PatchOutcome> {
   const run = async (): Promise<PatchOutcome> => {
     const rev = useLibrary.getState().rows.get(id)?.rev;
     if (rev === undefined) return { ok: false, kind: "error", message: `no track ${id}` };
     if (stillValid !== undefined && !stillValid())
       return { ok: false, kind: "stale", message: STALE_MESSAGE };
     try {
-      const reply = await api.patch(id, { clientId: clientId(), rev, patch });
+      const body = typeof patch === "function" ? patch() : patch;
+      const reply = await api.patch(id, { clientId: clientId(), rev, patch: body });
       applyDetail(reply);
       return reply.dropped === undefined ? { ok: true } : { ok: true, dropped: reply.dropped };
     } catch (error) {
@@ -210,6 +218,24 @@ export function patchTrack(id: string, patch: TrackPatch, stillValid?: () => boo
   const next = (chains.get(id) ?? Promise.resolve()).then(run, run);
   chains.set(id, next);
   return next;
+}
+
+/**
+ * Sets one stage parameter. The full `stageParams` is built from the saved track at send time, so a second
+ * change queued behind the first keeps the first.
+ */
+export function setStageParam(
+  id: string,
+  stage: keyof Stages,
+  options: StageOptions,
+  key: string,
+  raw: string,
+): Promise<PatchOutcome> {
+  return patchTrack(id, () => {
+    const track = useLibrary.getState().details.get(id);
+    if (track === undefined) throw new Error(`no track ${id}`);
+    return { stageParams: stageParamPatch(track, stage, options, key, raw) };
+  });
 }
 
 export function reportOutcome(outcome: PatchOutcome): void {

@@ -1,4 +1,4 @@
-import { appendFileSync, mkdtempSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, inject, it } from "vitest";
@@ -127,21 +127,33 @@ describe("POST /api/build", () => {
     });
   });
 
-  it("prunes a dropped copy's output on the next build", async () => {
-    await withServer(async ({ port, app }, events) => {
-      const { copyA, copyB } = fixture.ids;
-      await call(port, "POST", "/api/build", { ids: [copyA, copyB] });
-      await untilDone(events);
-      const output = (await detailOf(port, copyB)).track.result?.output;
-      await app.store.mutate((m) => {
-        const dropped = m.tracks.find((t) => t.id === copyB);
-        if (dropped !== undefined) dropped.excluded = true;
-      });
-      await call(port, "POST", "/api/build", { ids: [] });
-      const seen = await untilDone(events);
-      expect(seen[0]).toEqual({ type: "job-start", kind: "build", total: 0 });
-      expect(seen.find((e) => e.type === "pruned")).toEqual({ type: "pruned", paths: [output] });
-    });
+  it("prunes a dropped copy's output and stage files on the next build", async () => {
+    let out = "";
+    await withServer(
+      async ({ port, app }, events) => {
+        const { copyA, copyB } = fixture.ids;
+        await call(port, "POST", "/api/build", { ids: [copyA, copyB] });
+        await untilDone(events);
+        const output = (await detailOf(port, copyB)).track.result?.output;
+        await app.store.mutate((m) => {
+          const dropped = m.tracks.find((t) => t.id === copyB);
+          if (dropped !== undefined) dropped.excluded = true;
+        });
+        mkdirSync(join(out, "stages", copyB), { recursive: true });
+        writeFileSync(join(out, "stages", copyB, "leveller-000000000000.f32"), "");
+        await call(port, "POST", "/api/build", { ids: [] });
+        const seen = await untilDone(events);
+        expect(seen[0]).toEqual({ type: "job-start", kind: "build", total: 0 });
+        expect(seen.find((e) => e.type === "pruned")).toEqual({
+          type: "pruned",
+          paths: [output],
+          stages: [`stages/${copyB}`],
+        });
+      },
+      (o) => {
+        out = o;
+      },
+    );
   });
 
   it("stops without building when the manifest changed outside the app", async () => {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BuildResult } from "../../src/manifest";
-import { buildFacts, formatDb, formatTime, parseTime } from "./format";
+import { buildFacts, formatDb, formatTime, parseTime, prunedText } from "./format";
 
 describe("formatTime", () => {
   it("writes minutes and padded seconds", () => {
@@ -47,5 +47,14 @@ describe("buildFacts", () => {
     ).toEqual(["-16.0 LUFS", "-1.5 dBTP", "limiter 2.0 dB", "peak over −1 dBTP"]);
     expect(buildFacts({ ...result, outputLufs: null, truePeakDbtp: null }, [])).toEqual(["silent"]);
     expect(buildFacts(result, [])).toEqual(["gain +4.0 dB", "rebuild to measure the output"]);
+  });
+});
+
+describe("prunedText", () => {
+  it("names old outputs and unused stage files apart, and says nothing when nothing went", () => {
+    expect(prunedText(0, 0)).toBeNull();
+    expect(prunedText(1, 0)).toBe("Removed 1 old output file");
+    expect(prunedText(0, 3)).toBe("Removed 3 unused stage files or folders");
+    expect(prunedText(2, 1)).toBe("Removed 2 old output files and 1 unused stage file or folder");
   });
 });

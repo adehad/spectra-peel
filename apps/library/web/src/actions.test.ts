@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../src/manifest";
+import { LEVELLER_OPTIONS } from "../../src/stage-meta";
 import type { PatchReply, TrackRow } from "../../src/server/wire";
 import {
   bulkEdit,
@@ -9,6 +10,7 @@ import {
   holdEdits,
   patchTrack,
   setDraft,
+  setStageParam,
   undo,
 } from "./actions";
 import { ApiError, OfflineError, api } from "./api";
@@ -171,6 +173,27 @@ describe("patchTrack", () => {
     const outcome = await patchTrack("a", { edits: [{ kind: "trim-start", sec: 1 }] });
     expect(outcome.ok ? "" : outcome.message).toMatch(/^Not saved: this track changed elsewhere/);
     expect(useLibrary.getState().details.get("a")).toEqual(saved);
+  });
+});
+
+describe("setStageParam", () => {
+  it("keeps both of two changes queued on one track", async () => {
+    load(track("Qasida"));
+    patch.mockImplementation((id, request): Promise<PatchReply> => {
+      const current = useLibrary.getState().details.get(id) ?? track("");
+      const next: Track = { ...current, rev: request.rev + 1 };
+      if (request.patch.stageParams !== undefined) next.stageParams = request.patch.stageParams;
+      return Promise.resolve({ track: next, row: rowOf(next) });
+    });
+    const range = setStageParam("a", "leveller", LEVELLER_OPTIONS, "rangeDb", "9");
+    const speed = setStageParam("a", "leveller", LEVELLER_OPTIONS, "speed", "fast");
+    expect(await Promise.all([range, speed])).toEqual([{ ok: true }, { ok: true }]);
+    expect(patch.mock.calls.at(-1)?.[1].patch.stageParams).toEqual({
+      leveller: { rangeDb: 9, speed: "fast" },
+    });
+    expect(useLibrary.getState().details.get("a")?.stageParams).toEqual({
+      leveller: { rangeDb: 9, speed: "fast" },
+    });
   });
 });
 

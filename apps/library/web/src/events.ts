@@ -1,6 +1,7 @@
 import { isServerEvent, type JobKind, type ServerEvent } from "../../src/server/wire";
 import { api, onConnectivity, reportConnectivity, tabId } from "./api";
 import { errorText, flushDrafts, loadAll, notify, refreshTrack } from "./actions";
+import { prunedText } from "./format";
 import { useLibrary } from "./store";
 
 export const RETRY_MS = 2000;
@@ -56,11 +57,11 @@ function handle(event: ServerEvent): void {
     case "log":
       say(event.message);
       return;
-    case "pruned":
-      if (event.paths.length > 0) {
-        say(`Removed ${event.paths.length} old output file${event.paths.length === 1 ? "" : "s"}`);
-      }
+    case "pruned": {
+      const text = prunedText(event.paths.length, event.stages.length);
+      if (text !== null) say(text);
       return;
+    }
     case "job-done": {
       useLibrary.setState((s) => ({ job: null, jobsFinished: s.jobsFinished + 1 }));
       const name = JOB_NAMES[event.kind];

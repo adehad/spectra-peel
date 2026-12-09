@@ -20,6 +20,7 @@
   --marker: #c2410c;
   --marker-done: #50565f;
   --playhead: #b42318;
+  --leveller: var(--amber);
   --banner: #fff4d6;
   --banner-edge: #b8860b;
   --error-bg: #fde8e7;
@@ -577,6 +578,13 @@ select {
   min-height: 28px;
 }
 
+.stage-params {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-left: 24px;
+}
+
 .stage .disabled {
   color: var(--dim);
 }
@@ -788,7 +796,20 @@ input.time {
 .build-overlay {
   position: absolute;
   inset: 0;
+  margin: 0;
   pointer-events: none;
+}
+
+.leveller-halo {
+  stroke: var(--panel);
+  stroke-width: 4.5;
+  stroke-linejoin: round;
+}
+
+.leveller-curve {
+  stroke: var(--leveller);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
 }
 
 .drawer-bar {

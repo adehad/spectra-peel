@@ -45,7 +45,10 @@ export function isLevellerCurve(value: unknown): value is LevellerCurveData {
 
 const fmt = (x: number): string => String(Math.round(x * 100) / 100);
 
-/** SVG polyline points over [fromSec, toSec] of the output; 0 dB at mid height, ±rangeDb at the edges. */
+/**
+ * SVG polyline points over [fromSec, toSec] of the output; 0 dB at mid height, ±rangeDb at the edges. Gains
+ * hold at the ends, so the line runs flat to x = 0 and x = width where the curve starts late or ends early.
+ */
 export function curvePoints(
   curve: LevellerCurveData,
   fromSec: number,
@@ -54,15 +57,18 @@ export function curvePoints(
   height: number,
   rangeDb: number,
 ): string {
-  const points: string[] = [];
+  const points: [number, number][] = [];
   for (const [k, g] of curve.gainsDb.entries()) {
     const t = curve.offsetSec + k * curve.hopSec;
     if (t < fromSec - curve.hopSec || t > toSec + curve.hopSec) continue;
     const x = ((t - fromSec) / (toSec - fromSec)) * width;
-    const y = height / 2 - (g / rangeDb) * (height / 2);
-    points.push(`${fmt(x)},${fmt(y)}`);
+    points.push([x, height / 2 - (g / rangeDb) * (height / 2)]);
   }
-  return points.join(" ");
+  const first = points[0];
+  const last = points.at(-1);
+  if (first !== undefined && first[0] > 0) points.unshift([0, first[1]]);
+  if (last !== undefined && last[0] < width) points.push([width, last[1]]);
+  return points.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(" ");
 }
 
 function stageParamsOf(track: Track, id: keyof Stages): Record<string, unknown> {
@@ -74,6 +80,26 @@ function stageParamsOf(track: Track, id: keyof Stages): Record<string, unknown> 
 export function paramValue(track: Track, stage: keyof Stages, options: StageOptions, key: string): string {
   const value = stageParamsOf(track, stage)[key] ?? options.defaults[key] ?? null;
   return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+/**
+ * The choices for one parameter, plus the stored value when it is not among them (the CLI accepts values
+ * the app does not offer), so the panel's `<select>` never shows a value the track does not have.
+ */
+export function paramChoices(
+  track: Track,
+  stage: keyof Stages,
+  options: StageOptions,
+  key: string,
+): ParamChoice[] {
+  const choices = options.params.find((p) => p.key === key)?.choices ?? [];
+  const stored = stageParamsOf(track, stage)[key];
+  if ((typeof stored !== "string" && typeof stored !== "number") || choices.some((c) => c.value === stored)) {
+    return choices;
+  }
+  const like = choices.find((c) => typeof c.value === "number" && c.label.includes(String(c.value)));
+  const text = like === undefined ? String(stored) : like.label.replace(String(like.value), String(stored));
+  return [...choices, { value: stored, label: `${text} (set from the CLI)` }];
 }
 
 /** The `stageParams` value for a PATCH that sets one choice; the server validates it. */

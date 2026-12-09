@@ -47,3 +47,16 @@ export function buildFacts(result: BuildResult, flags: readonly string[]): strin
     ...(flags.includes("peak-over") ? ["peak over −1 dBTP"] : []),
   ];
 }
+
+const count = (n: number, one: string, many = `${one}s`): string => `${n} ${n === 1 ? one : many}`;
+
+/** What a build's cleanup removed, or null when it removed nothing. */
+export function prunedText(outputs: number, stageFiles: number): string | null {
+  const parts = [
+    ...(outputs > 0 ? [count(outputs, "old output file")] : []),
+    ...(stageFiles > 0
+      ? [count(stageFiles, "unused stage file or folder", "unused stage files or folders")]
+      : []),
+  ];
+  return parts.length === 0 ? null : `Removed ${parts.join(" and ")}`;
+}

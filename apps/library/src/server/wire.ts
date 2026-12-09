@@ -259,7 +259,8 @@ export type ServerEvent =
       error?: string;
     }
   | { type: "log"; message: string }
-  | { type: "pruned"; paths: string[] }
+  /** `paths` are old outputs under the library folder; `stages` are stage files no track uses. */
+  | { type: "pruned"; paths: string[]; stages: string[] }
   | { type: "job-done"; kind: JobKind; failures: number };
 
 const isJobKind = (value: unknown): value is JobKind => value === "build" || value === "download";
@@ -304,7 +305,7 @@ export function isServerEvent(value: unknown): value is ServerEvent {
     case "log":
       return typeof value["message"] === "string";
     case "pruned":
-      return isTextList(value["paths"]);
+      return isTextList(value["paths"]) && isTextList(value["stages"]);
     case "job-done":
       return isJobKind(value["kind"]) && typeof value["failures"] === "number";
     default:
