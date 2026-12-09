@@ -83,6 +83,8 @@ export interface LevellerResult {
   envelope: string;
   minDb: number;
   maxDb: number;
+  /** The build key of the output this envelope shaped; the envelope describes the output only while it equals `result.key`. */
+  buildKey: string;
 }
 
 /** Pipeline-owned: written by stage runs and builds only, never bumps `rev`. */

@@ -14,11 +14,13 @@ import {
   coversDir,
   encodeWithPeakCheck,
   foldersOverlap,
+  levellerKeyPart,
   libraryDir,
   loudnessPlan,
   templatesDir,
   pool,
   pruneStale,
+  shapingStage,
   stamp,
   vorbisTags,
   within,
@@ -26,9 +28,12 @@ import {
   type EncodeSettings,
   type Paths,
 } from "./build";
+import { DuckEnvelope } from "./envelope";
 import { decodeMono, encodeOpus, measureLoudness, probe } from "./ffmpeg";
-import { DEFAULT_STAGES, newManifest, type Manifest, type Track } from "./manifest";
+import { LEVELLER_VERSION, LevellerGain } from "./leveller";
+import { DEFAULT_STAGES, LEVELLER_DEFAULTS, newManifest, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
+import { pruneStages } from "./stages";
 import { removeTemp } from "./testing/temp";
 
 const overridePeak = vi.hoisted(() => ({ dbtp: undefined as number | undefined }));
@@ -187,6 +192,9 @@ function tone(relative: string, source: string, extra: readonly string[] = []): 
   execFileSync(FFMPEG, ["-v", "error", "-y", "-f", "lavfi", "-i", source, ...extra, file]);
 }
 
+/** Quiet and loud sections of 20 s each, long enough for the leveller to settle in every one. */
+const LEVEL_SECTIONS = "Dhikr/L/01 Level.wav";
+
 beforeAll(() => {
   tone("Dhikr/B/01 One.mp3", "sine=frequency=500:duration=8", [
     "-af",
@@ -200,6 +208,7 @@ beforeAll(() => {
   const duckTone = "0.05*sin(2*PI*300*t)+if(between(t,3,3.1),0.5*sin(2*PI*1000*t),0)";
   tone("Dhikr/D/01 Duck.wav", `aevalsrc='${duckTone}|${duckTone}':s=48000:d=6`);
   tone("Dhikr/D/02 Mono.wav", `aevalsrc='${duckTone}':s=48000:d=6`);
+  tone(LEVEL_SECTIONS, "aevalsrc='if(lt(mod(t,40),20),0.03,0.06)*sin(2*PI*440*t)':s=48000:d=60");
 });
 
 afterAll(async () => {
@@ -650,6 +659,121 @@ describe("edits in the build", () => {
     mkdirSync(join(output, "occupied"), { recursive: true });
     await expect(buildTrack(track, ctx(m, p), true)).rejects.toThrow(/EPERM|EISDIR|EEXIST|ENOTEMPTY|EACCES/);
     expect(readdirSync(dirname(output)).filter((f) => f.endsWith(".part.opus"))).toEqual([]);
+  });
+});
+
+describe("shapingStage", () => {
+  it("is undefined when nothing shapes the audio", () => {
+    expect(shapingStage(undefined, undefined, 6)).toBeUndefined();
+  });
+
+  it("multiplies the leveller, the duck and the gain", () => {
+    const leveller = new LevellerGain(Float32Array.from([6, 6]), 1000);
+    const ducks = new DuckEnvelope([{ eventId: "e", startSec: 0, endSec: 1, gainDb: -10 }], 0, 1000);
+    const planes = [new Float32Array(4).fill(1)];
+    shapingStage(leveller, ducks, 2)?.(planes, 0);
+    expect(planes[0]?.[0]).toBeCloseTo(10 ** ((6 - 10 + 2) / 20), 5);
+    const plain = [new Float32Array(4).fill(1)];
+    shapingStage(leveller, undefined, 2)?.(plain, 0);
+    expect(plain[0]?.[0]).toBeCloseTo(10 ** (8 / 20), 5);
+  });
+});
+
+const levelTrackOf = async (raw = "Dhikr/D/01 Duck.wav"): Promise<Track> => {
+  const track = await freshTrack(raw);
+  track.stages.leveller = true;
+  return track;
+};
+
+describe("leveller in the build", () => {
+  // Two analyses and two levelled builds of the 60 s input, about 25 s on an idle machine.
+  it("evens alternating sections, multiplies with a duck and passes the peak check", async () => {
+    const plainOut = isolated("out-level");
+    const duckOut = isolated("out-level-duck");
+    const plain = await levelTrackOf(LEVEL_SECTIONS);
+    const ducked = await levelTrackOf(LEVEL_SECTIONS);
+    const analysis = await analyseTrack(ducked, duckOut, noTemplates);
+    ducked.edits = {
+      inputStamp: analysis.inputStamp,
+      ducks: [{ eventId: "manual", startSec: 50, endSec: 51, gainDb: -10 }],
+      ignored: [],
+    };
+    await buildTrack(plain, ctx(newManifest([plain]), plainOut));
+    await buildTrack(ducked, ctx(newManifest([ducked]), duckOut));
+    const a = fileFor(plainOut, plain);
+    const b = fileFor(duckOut, ducked);
+    expect(Math.abs((await rmsDb(a, 5, 15)) - (await rmsDb(a, 25, 35)))).toBeLessThan(1);
+    const inDuck = (await rmsDb(a, 50.2, 50.8)) - (await rmsDb(b, 50.2, 50.8));
+    const outside = (await rmsDb(a, 45, 47)) - (await rmsDb(b, 45, 47));
+    expect(inDuck - outside).toBeCloseTo(10, 0);
+    expect(plain.flags).not.toContain("peak-over");
+    expect(ducked.flags).not.toContain("peak-over");
+    expect(plain.stageResults?.leveller?.maxDb).toBeGreaterThan(2);
+    expect(plain.stageResults?.leveller?.minDb).toBeLessThan(-1);
+  }, 150_000);
+
+  it("reuses the envelope, and drops its result when the leveller is turned off", async () => {
+    const p = isolated("out-level-cache");
+    const track = await levelTrackOf();
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    const first = track.stageResults?.leveller;
+    expect(existsSync(join(p.out, first?.envelope ?? "missing"))).toBe(true);
+    expect(first?.buildKey).toBe(track.result?.key);
+    await buildTrack(track, ctx(m, p), true);
+    expect(track.stageResults?.leveller).toEqual(first);
+    track.stages.leveller = false;
+    expect(await buildTrack(track, ctx(m, p))).toBe("built");
+    expect(track.stageResults).toBeUndefined();
+  });
+
+  it("keys on the leveller's version and parameters only while it is on", async () => {
+    const track = await levelTrackOf();
+    const analysis = await analyseTrack(track, isolated("out-level-part"), noTemplates);
+    const keyCtx = { paths, templates: noTemplates };
+    expect(levellerKeyPart(track, analysis, keyCtx)).toEqual({
+      version: LEVELLER_VERSION,
+      ...LEVELLER_DEFAULTS,
+    });
+    track.stages.leveller = false;
+    expect(levellerKeyPart(track, analysis, keyCtx)).toBeUndefined();
+  });
+
+  it("keeps the envelope the output was built with when a later build fails", async () => {
+    const p = isolated("out-level-fail");
+    const track = await levelTrackOf();
+    const m = newManifest([track]);
+    await buildTrack(track, ctx(m, p));
+    const built = track.stageResults?.leveller;
+    const output = fileFor(p, track);
+    rmSync(output);
+    mkdirSync(join(output, "occupied"), { recursive: true });
+    track.stageParams = { leveller: { ...LEVELLER_DEFAULTS, rangeDb: 3 } };
+    await expect(buildTrack(track, ctx(m, p))).rejects.toThrow(/EPERM|EISDIR|EEXIST|ENOTEMPTY|EACCES/);
+    expect(track.stageResults?.leveller).toBe(built);
+    expect(readdirSync(join(p.out, "stages", track.id))).toHaveLength(2);
+    await pruneStages(m, p.out);
+    expect(readdirSync(join(p.out, "stages", track.id))).toEqual([`leveller-${built?.key.slice(0, 12)}.f32`]);
+  });
+
+  it("predicts a levelled build's key, so build state reads it as built", async () => {
+    const p = isolated("out-level-key");
+    const track = await levelTrackOf();
+    await buildTrack(track, ctx(newManifest([track]), p));
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    const keyCtx = { paths: p, templates: noTemplates };
+    expect(await buildKeyFor(track, keyCtx, analysis)).toBe(track.result?.key);
+    track.stageParams = { leveller: { ...LEVELLER_DEFAULTS, rangeDb: 9 } };
+    expect(await buildKeyFor(track, keyCtx, analysis)).not.toBe(track.result?.key);
+  });
+
+  it("keeps a mono source mono when it levels", async () => {
+    const p = isolated("out-level-mono");
+    const track = await levelTrackOf("Dhikr/D/02 Mono.wav");
+    await buildTrack(track, ctx(newManifest([track]), p));
+    expect(track.stageResults?.leveller).toBeDefined();
+    expect((await probe(fileFor(p, track))).channels).toBe(1);
   });
 });
 

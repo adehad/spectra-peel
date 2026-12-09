@@ -42,6 +42,7 @@ import { allocatePath, assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
+import { pruneStages } from "./stages";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";
 import { withWorkers } from "./workers";
@@ -397,6 +398,7 @@ async function main(): Promise<void> {
           }),
         );
         for (const removed of await pruneStale(m, paths)) console.log(`removed stale ${removed}`);
+        for (const removed of await pruneStages(m, paths.out)) console.log(`removed stale ${removed}`);
         if (failures > 0) process.exitCode = 1;
       });
     }

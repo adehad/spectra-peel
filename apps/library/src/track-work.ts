@@ -1,7 +1,15 @@
 import { threadId } from "node:worker_threads";
 import { PIPELINE_FLAGS, analyseTrack, buildTrack, type LoadedTemplates, type Paths } from "./build";
 import { appliedEdits } from "./envelope";
-import { newManifest, setFlag, type Analysis, type BuildResult, type Manifest, type Track } from "./manifest";
+import {
+  newManifest,
+  setFlag,
+  type Analysis,
+  type BuildResult,
+  type Manifest,
+  type StageResults,
+  type Track,
+} from "./manifest";
 
 /**
  * One track's analysis or build. `track` is a copy. `ledger` is the caller's path ledger after it claimed
@@ -26,6 +34,8 @@ export interface TrackPartial {
   analysis: Analysis;
   flags: string[];
   result?: BuildResult;
+  /** Present on a build's output only, `{}` when the track has none, so a cleared result clears the live one. */
+  stageResults?: StageResults;
 }
 
 /** What a job computed. `threadId` is the thread that ran it. */
@@ -97,6 +107,7 @@ const partialOf = (track: Track): TrackPartial | undefined =>
     : {
         analysis: track.analysis,
         flags: track.flags,
+        stageResults: track.stageResults ?? {},
         ...(track.result === undefined ? {} : { result: track.result }),
       };
 
@@ -139,5 +150,9 @@ export function applyTrackOutput(track: Track, output: TrackPartial): void {
   track.analysis = output.analysis;
   for (const flag of PIPELINE_FLAGS) setFlag(track, flag, output.flags.includes(flag));
   if (output.result !== undefined) track.result = output.result;
+  if (output.stageResults !== undefined) {
+    if (Object.keys(output.stageResults).length === 0) delete track.stageResults;
+    else track.stageResults = output.stageResults;
+  }
   setFlag(track, "edits-stale", appliedEdits(track.edits, output.analysis.inputStamp).stale);
 }

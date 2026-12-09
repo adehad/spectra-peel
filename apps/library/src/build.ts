@@ -6,14 +6,26 @@ import { PeaksBuilder, type LoudnessResult } from "@spectra-peel/engine";
 import { analyseInput, saveOutputPeaks } from "./analyse";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
 import { DuckEnvelope, appliedEdits, effectiveTrim, inputDuration, splitDucks } from "./envelope";
-import { PCM_RATE, coverJpeg, encodeOpus, encodeOpusFromPcm, measureLoudness, type Trim } from "./ffmpeg";
+import {
+  PCM_RATE,
+  coverJpeg,
+  encodeOpus,
+  encodeOpusFromPcm,
+  measureLoudness,
+  type PcmStage,
+  type Trim,
+} from "./ffmpeg";
 import { allocatePath } from "./ledger";
+import { LEVELLER_VERSION, LevellerGain, levelTrack } from "./leveller";
 import {
   buildKey,
+  levellerParams,
   setFlag,
   type Analysis,
   type Duck,
   type KeyEdits,
+  type LevellerParams,
+  type LevellerResult,
   type Manifest,
   type Track,
 } from "./manifest";
@@ -93,6 +105,25 @@ export async function encodeWithPeakCheck(
         ? { gainDb: settings.gainDb - overshoot - GAIN_RETRY_MARGIN_DB }
         : { ...settings, limitDbfs: settings.limitDbfs - overshoot - LIMIT_RETRY_MARGIN_DB };
   }
+}
+
+/** The leveller, then the ducks, then `gainDb`, per sample; undefined when neither shapes the audio. */
+export function shapingStage(
+  leveller: LevellerGain | undefined,
+  ducks: DuckEnvelope | undefined,
+  gainDb: number,
+): PcmStage | undefined {
+  if (leveller === undefined && ducks === undefined) return undefined;
+  const gain = 10 ** (gainDb / 20);
+  return (planes, frame) => {
+    leveller?.apply(planes, frame);
+    if (ducks !== undefined) {
+      ducks.apply(planes, frame, gain);
+      return;
+    }
+    if (gain === 1) return;
+    for (const plane of planes) for (let i = 0; i < plane.length; i++) plane[i] = (plane[i] ?? 0) * gain;
+  };
 }
 
 export interface Paths {
@@ -260,7 +291,10 @@ export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyContext) =
  * Every stage that changes the output adds its part here. This is a static list, not a registration at
  * import time, so the server's build state and the build always see the same parts.
  */
-const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = {};
+export const levellerKeyPart: StageKeyPart = (track) =>
+  track.stages.leveller ? { version: LEVELLER_VERSION, ...levellerParams(track) } : undefined;
+
+const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = { leveller: levellerKeyPart };
 
 function stageKeyParts(track: Track, analysis: Analysis, ctx: KeyContext): Record<string, unknown> {
   const parts: Record<string, unknown> = {};
@@ -319,6 +353,48 @@ export function foldersOverlap(a: string, b: string): boolean {
   return x === y || x.startsWith(y + sep) || y.startsWith(x + sep);
 }
 
+/** Runs or reuses the leveller when `params` is given. Leaves the track's recorded result alone. */
+function levelFor(
+  track: Track,
+  paths: Paths,
+  input: string,
+  inputKey: string,
+  trim: Trim,
+  params: LevellerParams | undefined,
+): Promise<{ gain: LevellerGain; result: Omit<LevellerResult, "buildKey"> } | undefined> {
+  if (params === undefined) return Promise.resolve(undefined);
+  return levelTrack({
+    id: track.id,
+    outDir: paths.out,
+    input,
+    inputKey,
+    trim,
+    params,
+    targetLufs: track.stages.loudness ? LOUDNESS_TARGET : null,
+    ceilingDbtp: TRUE_PEAK_CEILING - ENCODE_HEADROOM_DB,
+    previous: track.stageResults?.leveller,
+  });
+}
+
+/**
+ * Records the leveller result of a finished build, or drops it when the build was not levelled. Only a
+ * build that wrote its output calls this, so the recorded envelope is always the one the output was built
+ * with, and pruning keeps it.
+ */
+function recordLeveller(
+  track: Track,
+  result: Omit<LevellerResult, "buildKey"> | undefined,
+  key: string,
+): void {
+  if (result !== undefined) {
+    track.stageResults = { ...track.stageResults, leveller: { ...result, buildKey: key } };
+    return;
+  }
+  if (track.stageResults === undefined) return;
+  delete track.stageResults.leveller;
+  if (Object.keys(track.stageResults).length === 0) delete track.stageResults;
+}
+
 export async function buildTrack(
   track: Track,
   ctx: BuildContext,
@@ -339,16 +415,16 @@ export async function buildTrack(
 
   for (const duck of skipped)
     ctx.log?.(`${track.id}: duck ${duck.eventId} lies outside the trim and was skipped`);
-  const envelope = kept.length === 0 ? undefined : new DuckEnvelope(kept, trim.startSec, PCM_RATE);
+  const ducks = kept.length === 0 ? undefined : new DuckEnvelope(kept, trim.startSec, PCM_RATE);
+  const levelling = track.stages.leveller ? levellerParams(track) : undefined;
+  const levelled = await levelFor(track, paths, input, analysis.inputStamp, trim, levelling);
+  const leveller = levelled?.gain;
+  const shaping = shapingStage(leveller, ducks, 0);
   const sameRegion = trim.startSec === analysis.trim.startSec && trim.endSec === analysis.trim.endSec;
   const measured =
-    envelope === undefined && sameRegion
+    shaping === undefined && sameRegion
       ? analysisLoudness(analysis)
-      : await measureLoudness(
-          input,
-          trim,
-          envelope === undefined ? undefined : (planes, frame) => envelope.apply(planes, frame),
-        );
+      : await measureLoudness(input, trim, shaping);
   const silent = !Number.isFinite(measured.integrated);
   const plan: LoudnessPlan =
     track.stages.loudness && !silent ? loudnessPlan(measured) : { gainDb: 0, capped: false };
@@ -369,16 +445,16 @@ export async function buildTrack(
     const done = await encodeWithPeakCheck(
       { gainDb, ...(limitDbfs === undefined ? {} : { limitDbfs }) },
       async (settings) => {
-        if (envelope === undefined) {
+        const stage = shapingStage(leveller, ducks, settings.gainDb);
+        if (stage === undefined) {
           await encodeOpus({ input, output: part, trim, ...settings });
         } else {
-          const gain = 10 ** (settings.gainDb / 20);
           await encodeOpusFromPcm({
             input,
             output: part,
             trim,
             channels: Math.max(1, Math.min(track.info.channels, 2)),
-            stage: (planes, frame) => envelope.apply(planes, frame, gain),
+            stage,
             ...(settings.limitDbfs === undefined ? {} : { limitDbfs: settings.limitDbfs }),
           });
         }
@@ -394,6 +470,7 @@ export async function buildTrack(
     await renameReplacing(part, output);
     await saveOutputPeaks(paths.out, track.id, key, outputPeaks.finish());
     setFlag(track, "peak-over", done.over);
+    recordLeveller(track, levelled?.result, key);
     track.result = {
       output: relative,
       key,

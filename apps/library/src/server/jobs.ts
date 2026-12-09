@@ -3,6 +3,7 @@ import { loadTemplates } from "../chime";
 import { downloadTrack, isFetchableUrl } from "../download";
 import { allocatePath, assignPaths } from "../ledger";
 import { setFlag, type Manifest, type Track } from "../manifest";
+import { pruneStages } from "../stages";
 import { TrackJobError, applyTrackOutput, type TrackOutput, type WorkerSetup } from "../track-work";
 import { ensureYtDlp } from "../ytdlp";
 import type { Deps } from "./app";
@@ -173,7 +174,11 @@ export class JobRunner {
     const setup = this.setup();
     await pool(todo, this.deps.jobs, (id) => this.guard(status, id, () => this.buildOne(status, id, setup)));
     if (this.halted) return;
-    this.deps.hub.broadcast({ type: "pruned", paths: await pruneStale(store.manifest, paths) });
+    const pruned = [
+      ...(await pruneStale(store.manifest, paths)),
+      ...(await pruneStages(store.manifest, paths.out)),
+    ];
+    this.deps.hub.broadcast({ type: "pruned", paths: pruned });
   }
 
   private async buildOne(status: JobStatus, id: string, setup: WorkerSetup): Promise<void> {

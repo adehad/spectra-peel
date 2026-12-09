@@ -96,6 +96,39 @@ describe("runTrackJob", () => {
     expect(error.partial?.analysis.inputStamp).toBe(only().analysis?.inputStamp);
     expect(error.partial?.result).toBeUndefined();
   });
+  it("carries a levelled build's stage results back, and clears them once the leveller is off", async () => {
+    const at = { raw: paths.raw, out: join(root, "out-level") };
+    const live = structuredClone(only());
+    live.stages.leveller = true;
+    const m = newManifest([live]);
+    const build = (): Promise<TrackOutput> => {
+      allocatePath(m, live);
+      return runTrackJob(
+        message({ kind: "build", track: structuredClone(live), ledger: { ...m.paths }, force: false }, at),
+        quiet,
+      );
+    };
+    applyTrackOutput(live, await build());
+    const envelope = live.stageResults?.leveller?.envelope;
+    expect(envelope).toMatch(/^stages\/.+\/leveller-[0-9a-f]{12}\.f32$/);
+    expect(existsSync(join(at.out, envelope ?? "missing"))).toBe(true);
+    expect(live.stageResults?.leveller?.buildKey).toBe(live.result?.key);
+    live.stages.leveller = false;
+    applyTrackOutput(live, await build());
+    expect(live.stageResults).toBeUndefined();
+  });
+
+  it("leaves stage results alone after an analysis", async () => {
+    const live = structuredClone(only());
+    live.stageResults = {
+      leveller: { key: "k", envelope: "stages/x/leveller-k.f32", minDb: 0, maxDb: 0, buildKey: "b" },
+    };
+    applyTrackOutput(
+      live,
+      await runTrackJob(message({ kind: "analyse", track: structuredClone(live), force: true }), quiet),
+    );
+    expect(live.stageResults.leveller?.key).toBe("k");
+  });
 });
 
 describe("applyTrackOutput", () => {

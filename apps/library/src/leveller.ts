@@ -1,5 +1,10 @@
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { TruePeakDetector, kWeighting } from "@spectra-peel/engine";
-import type { LevellerParams, LevellerSpeed } from "./manifest";
+import { PCM_RATE, streamPcm, type Trim } from "./ffmpeg";
+import type { LevellerParams, LevellerResult, LevellerSpeed } from "./manifest";
+import { renameReplacing } from "./replace";
+import { stageFile, stageKey } from "./stages";
 
 export const LEVELLER_VERSION = 1;
 export const LEVELLER_HOP_SEC = 0.1;
@@ -254,4 +259,72 @@ export class LevellerGain {
       }
     }
   }
+}
+
+export interface LevelRequest extends EnvelopeRequest {
+  id: string;
+  outDir: string;
+  /** The file the build decodes. */
+  input: string;
+  /** Chains the stage cache to the input. */
+  inputKey: string;
+  trim: Trim;
+  previous: LevellerResult | undefined;
+}
+
+async function readEnvelope(path: string): Promise<Float32Array | undefined> {
+  try {
+    const bytes = await readFile(path);
+    if (bytes.byteLength % Float32Array.BYTES_PER_ELEMENT !== 0) return undefined;
+    return new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+  } catch {
+    return undefined;
+  }
+}
+
+const round2 = (x: number): number => Math.round(x * 100) / 100;
+
+function extent(gainsDb: Float32Array): { minDb: number; maxDb: number } {
+  if (gainsDb.length === 0) return { minDb: 0, maxDb: 0 };
+  let minDb = Infinity;
+  let maxDb = -Infinity;
+  for (const g of gainsDb) {
+    minDb = Math.min(minDb, g);
+    maxDb = Math.max(maxDb, g);
+  }
+  return { minDb: round2(minDb), maxDb: round2(maxDb) };
+}
+
+/** Pass 0 of a levelled build: the cached envelope when its key still matches, else a scan of the trimmed input. */
+export async function levelTrack(
+  req: LevelRequest,
+): Promise<{ gain: LevellerGain; result: Omit<LevellerResult, "buildKey"> }> {
+  const key = stageKey(
+    "leveller",
+    LEVELLER_VERSION,
+    req.inputKey,
+    { params: req.params, trim: req.trim, targetLufs: req.targetLufs, ceilingDbtp: req.ceilingDbtp },
+    [],
+  );
+  const relative = stageFile(req.id, "leveller", key, ".f32");
+  const file = join(req.outDir, relative);
+  if (req.previous?.key === key) {
+    const cached = await readEnvelope(file);
+    if (cached !== undefined) return { gain: new LevellerGain(cached, PCM_RATE), result: req.previous };
+  }
+  const scanner = new BlockScanner(PCM_RATE, 2);
+  await streamPcm(req.input, req.trim, 2, PCM_RATE, (planes) => scanner.push(planes));
+  const { gainsDb } = levellerEnvelope(scanner.finish(), req);
+  await mkdir(dirname(file), { recursive: true });
+  const part = `${file}.${process.pid}.part`;
+  try {
+    await writeFile(part, new Uint8Array(gainsDb.buffer, gainsDb.byteOffset, gainsDb.byteLength));
+    await renameReplacing(part, file);
+  } finally {
+    await rm(part, { force: true });
+  }
+  return {
+    gain: new LevellerGain(gainsDb, PCM_RATE),
+    result: { key, envelope: relative, ...extent(gainsDb) },
+  };
 }

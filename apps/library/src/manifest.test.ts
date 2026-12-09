@@ -289,7 +289,9 @@ describe("stage fields and maqam families", () => {
     const path = join(dir, "stages.json");
     const t = track();
     t.stageParams = { leveller: { rangeDb: 9, speed: "fast" } };
-    t.stageResults = { leveller: { key: "k", envelope: "stages/x/leveller-k.f32", minDb: -2, maxDb: 5 } };
+    t.stageResults = {
+      leveller: { key: "k", envelope: "stages/x/leveller-k.f32", minDb: -2, maxDb: 5, buildKey: "b" },
+    };
     t.analysis = {
       inputStamp: "in:1:1",
       trimKey: "off",
