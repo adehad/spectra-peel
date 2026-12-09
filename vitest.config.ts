@@ -14,6 +14,15 @@ export default defineConfig({
       },
       {
         test: {
+          name: "ort-models",
+          root: "packages/ort-models",
+          environment: "node",
+          include: ["src/**/*.test.ts"],
+          testTimeout: 120_000,
+        },
+      },
+      {
+        test: {
           name: "web",
           root: "apps/web",
           environment: "node",

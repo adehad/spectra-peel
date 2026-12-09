@@ -14,7 +14,7 @@
     "lint": "oxlint --type-aware --deny-warnings",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "typecheck": "tsgo -p packages/engine && tsgo -p apps/web && tsgo -p apps/library && tsgo -p apps/library/web && tsgo -p e2e",
+    "typecheck": "tsgo -p packages/engine && tsgo -p packages/ort-models && tsgo -p apps/web && tsgo -p apps/library && tsgo -p apps/library/web && tsgo -p e2e",
     "test": "vitest run",
     "lint:dup": "jscpd",
     "e2e": "playwright test",

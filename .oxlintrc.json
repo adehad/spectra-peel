@@ -86,6 +86,42 @@
           }
         ]
       }
+    },
+    {
+      "files": ["packages/ort-models/**"],
+      "rules": {
+        "typescript/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["react", "react-dom", "@spectra-peel/web", "../../apps/*"],
+                "message": "Model adapters serve both the web workers and the CLI, so they cannot depend on either app."
+              },
+              {
+                "group": ["node:*", "onnxruntime-node", "onnxruntime-web", "onnxruntime-web/*"],
+                "message": "Adapters are handed the runtime they run on; only tests may load one or use Node built-ins."
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "files": ["packages/ort-models/**/*.test.ts"],
+      "rules": {
+        "typescript/no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["react", "react-dom", "@spectra-peel/web", "../../apps/*"],
+                "message": "Model adapters serve both the web workers and the CLI, so they cannot depend on either app."
+              }
+            ]
+          }
+        ]
+      }
     }
   ]
 }
