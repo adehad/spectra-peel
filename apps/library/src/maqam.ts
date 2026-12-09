@@ -281,3 +281,104 @@ export function isTemplates(value: unknown): value is Templates {
     return Array.isArray(list) && list.every(isDegree);
   });
 }
+
+export const GATE_ACCURACY = 0.7;
+export const CALIBRATION_BIN_WIDTH = 0.2;
+export const CALIBRATION_MIN_COUNT = 5;
+
+export interface CalibrationBin {
+  from: number;
+  to: number;
+  count: number;
+  correct: number;
+}
+
+export interface Calibration {
+  version: 1;
+  /** Names the templates the accuracy was measured with. */
+  templates: string;
+  bins: CalibrationBin[];
+}
+
+/** The measured top-1 accuracy of the bin `probability` falls in; null until the bin has enough tracks. */
+export function calibratedAccuracy(calibration: Calibration, probability: number): number | null {
+  const bin = calibration.bins.find(
+    (b) => probability >= b.from && (probability < b.to || (b.to >= 1 && probability <= 1)),
+  );
+  if (bin === undefined || bin.count < CALIBRATION_MIN_COUNT) return null;
+  return bin.correct / bin.count;
+}
+
+export interface EvalSample {
+  /** The confirmed family. */
+  family: MaqamFamily;
+  ranked: RankedFamily[];
+}
+
+const BIN_COUNT = Math.round(1 / CALIBRATION_BIN_WIDTH);
+
+export function calibrationFrom(samples: readonly EvalSample[], templates: string): Calibration {
+  const bins: CalibrationBin[] = Array.from({ length: BIN_COUNT }, (_, k) => ({
+    from: Math.round(k * CALIBRATION_BIN_WIDTH * 10) / 10,
+    to: Math.round((k + 1) * CALIBRATION_BIN_WIDTH * 10) / 10,
+    count: 0,
+    correct: 0,
+  }));
+  for (const s of samples) {
+    const best = s.ranked[0];
+    if (best === undefined) continue;
+    const bin = bins[Math.min(BIN_COUNT - 1, Math.floor(best.probability / CALIBRATION_BIN_WIDTH))];
+    if (bin === undefined) continue;
+    bin.count++;
+    if (best.family === s.family) bin.correct++;
+  }
+  return { version: 1, templates, bins };
+}
+
+const percent = (n: number, total: number): string =>
+  total === 0 ? "-" : `${Math.round((100 * n) / total)}%`;
+
+export interface LooSummary {
+  total: number;
+  top1: number;
+  /** Tracks whose held-out calibrated confidence reaches `GATE_ACCURACY`. */
+  tagged: number;
+  taggedCorrect: number;
+}
+
+export const GATE_MIN_PRECISION = 0.7;
+export const GATE_MIN_TAGGED = CALIBRATION_MIN_COUNT;
+
+/**
+ * Judges each labelled track with a calibration built from the other tracks only, so its own label never
+ * shapes the confidence it is judged at.
+ */
+export function leaveOneOut(samples: readonly EvalSample[]): LooSummary {
+  let top1 = 0;
+  let tagged = 0;
+  let taggedCorrect = 0;
+  for (const [i, s] of samples.entries()) {
+    const best = s.ranked[0];
+    if (best === undefined) continue;
+    const correct = best.family === s.family;
+    if (correct) top1++;
+    const others = samples.filter((_, j) => j !== i);
+    const accuracy = calibratedAccuracy(calibrationFrom(others, "leave-one-out"), best.probability);
+    if (accuracy === null || accuracy < GATE_ACCURACY) continue;
+    tagged++;
+    if (correct) taggedCorrect++;
+  }
+  return { total: samples.length, top1, tagged, taggedCorrect };
+}
+
+export const gatePasses = (s: LooSummary): boolean =>
+  s.tagged >= GATE_MIN_TAGGED && s.taggedCorrect / s.tagged >= GATE_MIN_PRECISION;
+
+export function formatLoo(s: LooSummary): string {
+  return [
+    `${s.total} labelled tracks, leave-one-out top-1 ${percent(s.top1, s.total)}`,
+    `${s.tagged} confident (held-out calibrated confidence of at least ${percent(GATE_ACCURACY * 100, 100)}), ${percent(s.taggedCorrect, s.tagged)} of them right`,
+    `gate: ${gatePasses(s) ? "PASS" : "FAIL"} (needs ${GATE_MIN_TAGGED} or more confident, ${percent(GATE_MIN_PRECISION * 100, 100)} of them right)`,
+    "",
+  ].join("\n");
+}

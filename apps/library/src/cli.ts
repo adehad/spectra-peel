@@ -40,6 +40,8 @@ import {
 import { buildGroups, clusterPartners, formatGroups } from "./groups";
 import { allocatePath, assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
+import { DRAFT_TEMPLATES, formatLoo, gatePasses, leaveOneOut, rankFamilies } from "./maqam";
+import { LABEL_COUNT, labelledSamples, labelsCsv, parseLabels, pickLabelTracks } from "./maqamlabels";
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
 import { applyStageSettings, formatStages, pruneStages } from "./stages";
@@ -50,7 +52,7 @@ import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
   "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
-  "groups, build, stages, drop, undrop, edit, label, show, status";
+  "groups, build, stages, maqam, drop, undrop, edit, label, show, status";
 const EDIT_USAGE =
   "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
   "ignore|unset <eventId> | reapply|discard";
@@ -76,6 +78,7 @@ const { values, positionals } = parseArgs({
     keep: { type: "string" },
     take: { type: "string" },
     retain: { type: "string" },
+    labels: { type: "string" },
   },
 });
 const paths: Paths = { raw: resolve(values.raw), out: resolve(values.out) };
@@ -198,6 +201,35 @@ async function defaultKeep(m: Manifest, id: string): Promise<string | undefined>
 
 function count(m: Manifest, pred: (t: Track) => boolean): number {
   return m.tracks.filter(pred).length;
+}
+
+const MAQAM_USAGE = "usage: maqam labels export <file.csv> | maqam eval --labels <file.csv>";
+
+async function exportLabels(file: string): Promise<void> {
+  const m = await loadManifest(manifestPath);
+  const picked = pickLabelTracks(m.tracks);
+  if (picked.length < LABEL_COUNT)
+    throw new Error(`only ${picked.length} analysed tracks; ${LABEL_COUNT} needed`);
+  await writeFile(file, labelsCsv(picked), { encoding: "utf8", flag: "wx" });
+  console.log(
+    `wrote ${picked.length} tracks to ${file}; fill in the family of at least ${LABEL_COUNT} by ear`,
+  );
+}
+
+/** The gate: leave-one-out accuracy on the user's blind labels, against the draft templates. */
+async function evalLabels(file: string): Promise<void> {
+  const m = await loadManifest(manifestPath);
+  const { labels, problems } = parseLabels(await readFile(file, "utf8"));
+  for (const line of problems) console.warn(`skipped ${line}`);
+  const { samples, skipped } = await labelledSamples(m, labels, paths);
+  for (const line of skipped) console.warn(`skipped ${line}`);
+  if (samples.length < LABEL_COUNT)
+    throw new Error(`${samples.length} labelled tracks usable, ${LABEL_COUNT} needed`);
+  const summary = leaveOneOut(
+    samples.map((s) => ({ family: s.family, ranked: rankFamilies(s.histogram, s.tonics, DRAFT_TEMPLATES) })),
+  );
+  process.stdout.write(formatLoo(summary));
+  if (!gatePasses(summary)) process.exitCode = 1;
 }
 
 async function main(): Promise<void> {
@@ -482,6 +514,12 @@ async function main(): Promise<void> {
         const changed = applyStageSettings(track, tokens);
         console.log(`${changed ? "updated" : "unchanged"} ${id}: ${formatStages(track)}`);
       });
+    }
+    case "maqam": {
+      const [sub, verb, file] = args;
+      if (sub === "labels" && verb === "export" && file !== undefined) return exportLabels(file);
+      if (sub === "eval" && values.labels !== undefined) return evalLabels(values.labels);
+      throw new Error(MAQAM_USAGE);
     }
     case "status": {
       const m = await loadManifest(manifestPath);

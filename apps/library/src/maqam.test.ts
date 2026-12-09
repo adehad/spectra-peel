@@ -4,10 +4,15 @@ import {
   DRAFT_TEMPLATES,
   HIST_BINS,
   analysePitch,
+  calibratedAccuracy,
+  calibrationFrom,
   circularDistance,
   findDrone,
+  gatePasses,
+  leaveOneOut,
   rankFamilies,
   templateVector,
+  type EvalSample,
 } from "./maqam";
 import { PITCH_RATE, hzToCents, pitchTrack } from "./pitch";
 import { chant } from "./testing/chant";
@@ -50,5 +55,69 @@ describe("rankFamilies on synthetic chants (self-consistency: the chants are dra
   it("ranks nothing without a voiced frame", () => {
     const { histogram, tonics } = analysePitch(pitchTrack(new Float32Array(PITCH_RATE * 2)));
     expect(rankFamilies(histogram, tonics, DRAFT_TEMPLATES)).toEqual([]);
+  });
+});
+
+const sample = (family: "Hijaz" | "Kurd", predicted: "Hijaz" | "Kurd", probability: number): EvalSample => ({
+  family,
+  ranked: [
+    { family: predicted, score: 0.9, probability, tonic: { cents: 0, source: "final" } },
+    {
+      family: predicted === "Hijaz" ? "Kurd" : "Hijaz",
+      score: 0.8,
+      probability: 1 - probability,
+      tonic: { cents: 0, source: "final" },
+    },
+  ],
+});
+
+describe("calibration", () => {
+  it("measures accuracy per confidence bin and needs five tracks in a bin", () => {
+    const samples = [
+      ...Array.from({ length: 8 }, () => sample("Hijaz", "Hijaz", 0.7)),
+      ...Array.from({ length: 2 }, () => sample("Kurd", "Hijaz", 0.7)),
+      sample("Hijaz", "Hijaz", 0.3),
+    ];
+    const c = calibrationFrom(samples, "t");
+    expect(c.bins.map((b) => [b.from, b.to])).toEqual([
+      [0, 0.2],
+      [0.2, 0.4],
+      [0.4, 0.6],
+      [0.6, 0.8],
+      [0.8, 1],
+    ]);
+    expect(calibratedAccuracy(c, 0.65)).toBeCloseTo(0.8, 9);
+    expect(calibratedAccuracy(c, 0.3)).toBeNull();
+  });
+});
+
+describe("leaveOneOut", () => {
+  it("never lets a track's own label shape the confidence it is judged at", () => {
+    const five = [
+      ...Array.from({ length: 4 }, () => sample("Hijaz", "Hijaz", 0.7)),
+      sample("Kurd", "Hijaz", 0.7),
+    ];
+    expect(calibratedAccuracy(calibrationFrom(five, "t"), 0.7)).toBeCloseTo(0.8, 9);
+    const summary = leaveOneOut(five);
+    expect(summary).toEqual({ total: 5, top1: 4, tagged: 0, taggedCorrect: 0 });
+    expect(gatePasses(summary)).toBe(false);
+  });
+
+  it("passes the gate when enough held-out tracks clear the threshold and most are right", () => {
+    const six = [
+      ...Array.from({ length: 5 }, () => sample("Hijaz", "Hijaz", 0.7)),
+      sample("Kurd", "Hijaz", 0.7),
+    ];
+    const summary = leaveOneOut(six);
+    expect(summary).toEqual({ total: 6, top1: 5, tagged: 6, taggedCorrect: 5 });
+    expect(gatePasses(summary)).toBe(true);
+  });
+
+  it("fails the gate when the held-out calibration says the estimates are mostly wrong", () => {
+    const six = [
+      ...Array.from({ length: 3 }, () => sample("Hijaz", "Hijaz", 0.9)),
+      ...Array.from({ length: 3 }, () => sample("Kurd", "Hijaz", 0.9)),
+    ];
+    expect(gatePasses(leaveOneOut(six))).toBe(false);
   });
 });
