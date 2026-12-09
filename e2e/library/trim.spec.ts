@@ -34,6 +34,9 @@ test("a trim handle dragged with the mouse saves, and a drag past the view's edg
   await page.mouse.move(strip.x + strip.width * 0.1, y, { steps: 5 });
   await page.mouse.up();
   await expect.poll(savedTrimStart).toBeGreaterThan(1);
+  // `fill` selects the text and then types. If the drag's saved value lands between the two, the field is
+  // redrawn, the selection is lost and the typed time is appended to it.
+  await expect(page.locator("#trim-start")).not.toHaveValue("0:00.000");
 
   await page.locator("#trim-start").fill("0:10.000");
   await page.locator("#trim-start").press("Enter");

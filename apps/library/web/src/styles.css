@@ -724,3 +724,55 @@ input.time {
   margin: 0 0 6px;
   color: var(--dim);
 }
+
+.ab {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  margin: 0;
+  margin-inline-start: auto;
+  padding: 0;
+  border: 0;
+}
+
+.ab button[aria-pressed="true"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
+.ab .hint {
+  white-space: nowrap;
+}
+
+.build-strip {
+  position: relative;
+  margin: 0;
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  background: var(--panel);
+}
+
+.build-strip canvas {
+  display: block;
+  width: 100%;
+  height: 32px;
+}
+
+.build-strip-note {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 8px;
+  color: var(--dim);
+  font-size: 0.85em;
+}
+
+.build-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}

@@ -51,4 +51,19 @@ describe("keyAction", () => {
     expect(keyAction(press("Escape"), SEARCH, "a")).toBeNull();
     expect(keyAction(press("Escape"), { ...TAG_INPUT, inDialog: true }, "a")).toBeNull();
   });
+
+  it("plays or pauses on Space outside text fields and other controls, and switches A and B on B anywhere but a text field", () => {
+    const openRow: KeyTarget = { ...BODY, openRow: true, control: true };
+    expect(keyAction(press(" "), BODY, "a")).toBe("toggle-play");
+    expect(keyAction(press(" "), openRow, "a")).toBe("toggle-play");
+    expect(keyAction(press("b"), BODY, "a")).toBe("switch-side");
+    expect(keyAction(press("B", { shiftKey: true }), openRow, "a")).toBe("switch-side");
+    expect(keyAction(press(" "), { ...BODY, control: true }, "a")).toBeNull();
+    expect(keyAction(press("b"), { ...BODY, control: true }, "a")).toBe("switch-side");
+    expect(keyAction(press("b"), TAG_INPUT, "a")).toBeNull();
+    expect(keyAction(press(" "), SEARCH, "a")).toBeNull();
+    expect(keyAction(press(" "), BODY, null)).toBeNull();
+    expect(keyAction(press(" ", { repeat: true }), BODY, "a")).toBeNull();
+    expect(keyAction(press("b", { ctrlKey: true }), BODY, "a")).toBeNull();
+  });
 });

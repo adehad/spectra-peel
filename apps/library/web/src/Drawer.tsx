@@ -2,6 +2,8 @@ import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "re
 import type { DroppedEdit } from "../../src/curate";
 import type { Track } from "../../src/manifest";
 import type { TrackRow } from "../../src/server/wire";
+import { AbControls } from "./AbControls";
+import { BuildStrip } from "./BuildStrip";
 import { EventPanel } from "./EventPanel";
 import { buildFacts, rowTitle } from "./format";
 import { clamp, editsStale } from "./geometry";
@@ -10,6 +12,7 @@ import { StagesRow } from "./StagesRow";
 import { useLibrary } from "./store";
 import { TagFields } from "./TagFields";
 import { TrimFields, TrimHandles } from "./TrimControls";
+import { useAb } from "./useAb";
 import { Waveform } from "./Waveform";
 
 const HEIGHT_KEY = "library.drawerHeight";
@@ -100,6 +103,8 @@ function BuildSummary({ track, row }: { track: Track; row: TrackRow }) {
 function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
   const [eventId, setEventId] = useState<string | null>(null);
   const [dropped, setDropped] = useState<DroppedEdit[] | null>(null);
+  const ab = useAb(track);
+  const buildStrip = useMemo(() => <BuildStrip track={track} />, [track]);
   const stale = editsStale(track);
   if (stale && dropped !== null) setDropped(null);
   const number = row.tags.track === undefined ? "" : `${String(row.tags.track.value).padStart(2, "0")} · `;
@@ -111,21 +116,29 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
           {rowTitle(row)}
         </h2>
         <BuildSummary track={track} row={row} />
+        <AbControls ab={ab} stale={row.state !== "built"} track={track} />
       </header>
-      <Waveform track={track} selected={eventId} onSelect={setEventId}>
+      <Waveform
+        track={track}
+        selected={eventId}
+        onSelect={setEventId}
+        playhead={ab.inputTime}
+        onSeek={ab.seek}
+        underOverview={buildStrip}
+      >
         {(view, duration) => <TrimHandles track={track} view={view} duration={duration} />}
       </Waveform>
       <StaleEdits track={track} onResolved={(list) => setDropped(list.length === 0 ? null : list)} />
       {dropped !== null && <DroppedEdits dropped={dropped} onDismiss={() => setDropped(null)} />}
       <div className="editor-body">
         <EventPanel track={track} eventId={eventId} />
-        <TrimFields track={track} />
+        <TrimFields track={track} onAudition={ab.audition} />
         <StagesRow track={track} />
         <TagFields track={track} />
       </div>
       <p className="keys">
-        Enter confirms all remaining estimates and moves on · Tab moves through fields · Esc returns to the
-        table · Ctrl+Z undoes
+        Enter confirms all remaining estimates and moves on · Space plays or pauses · B switches A and B · Tab
+        moves through fields · Esc returns to the table · Ctrl+Z undoes
       </p>
     </div>
   );

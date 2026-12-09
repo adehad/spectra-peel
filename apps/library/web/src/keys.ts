@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { confirmAndNext, focusRow, undo } from "./actions";
+import { currentPlayer } from "./player";
 import { useLibrary } from "./store";
 
 const TEXT_INPUTS: ReadonlySet<string> = new Set([
@@ -37,7 +38,7 @@ export type KeyPress = Pick<
   "key" | "code" | "ctrlKey" | "metaKey" | "altKey" | "shiftKey" | "repeat" | "isComposing" | "keyCode"
 >;
 
-export type KeyAction = "undo" | "focus-row" | "confirm" | null;
+export type KeyAction = "undo" | "focus-row" | "confirm" | "toggle-play" | "switch-side" | null;
 
 /** `code` is the physical key, so Ctrl+Z still undoes on a layout whose Z key types another letter. */
 const isUndoKey = (e: KeyPress): boolean =>
@@ -52,7 +53,10 @@ export function keyAction(e: KeyPress, at: KeyTarget, openId: string | null): Ke
   if (e.ctrlKey || e.metaKey || e.altKey || openId === null) return null;
   if (e.key === "Escape") return at.typing && !at.tagInput ? null : "focus-row";
   if (e.key === "Enter" && !e.repeat && (at.openRow || at.tagInput || !at.control)) return "confirm";
-  return null;
+  if (e.repeat || at.typing) return null;
+  if (e.key === "b" || e.key === "B") return "switch-side";
+  // Space activates a focused control, so it plays only from the open row or outside controls.
+  return e.key === " " && (at.openRow || !at.control) ? "toggle-play" : null;
 }
 
 function describe(el: Element | null, openId: string | null): KeyTarget {
@@ -77,6 +81,8 @@ export function useKeys(): void {
       if (action === "undo") void undo();
       else if (openId === null) return;
       else if (action === "focus-row") focusRow(openId);
+      else if (action === "toggle-play") currentPlayer()?.toggle();
+      else if (action === "switch-side") currentPlayer()?.switchSide();
       else void confirmAndNext(openId);
     };
     window.addEventListener("keydown", onKey);

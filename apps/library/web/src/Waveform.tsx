@@ -29,7 +29,7 @@ const STATUS_TEXT: Readonly<Record<EventStatus, string>> = {
   limiter: "left to the limiter",
 };
 
-const WAITING_TEXT: Readonly<Record<"loading" | "busy" | "offline", string>> = {
+export const WAITING_TEXT: Readonly<Record<"loading" | "busy" | "offline", string>> = {
   loading: "Loading the waveform…",
   busy: "The waveform loads when the running job finishes.",
   offline: "The waveform loads when the server is back.",
@@ -195,6 +195,8 @@ export interface WaveformProps {
   /** Input-timeline seconds of whatever is playing, or null. */
   playhead?: (() => number | null) | undefined;
   onSeek?: ((sec: number) => void) | undefined;
+  /** Drawn right under the overview, on the same whole-track scale. */
+  underOverview?: ReactNode;
   /** Drawn inside the zoomed strip; receives its view so it can position itself. */
   children?: ((view: View, duration: number) => ReactNode) | undefined;
 }
@@ -206,6 +208,7 @@ function WaveformBody({
   onSelect,
   playhead,
   onSeek,
+  underOverview,
   children,
 }: WaveformProps & { peaks: PeaksPyramid }) {
   const duration = peaks.totalSamples / PEAKS_RATE;
@@ -242,6 +245,7 @@ function WaveformBody({
         onPick={recentre}
         playhead={playhead}
       />
+      {underOverview}
       <div className="zoom-tools">
         <button type="button" onClick={() => setView((v) => zoomBy(v, 0.5, duration))}>
           Zoom in
