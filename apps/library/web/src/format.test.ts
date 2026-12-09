@@ -1,0 +1,31 @@
+import { describe, expect, it } from "vitest";
+import { formatDb, formatTime, parseTime } from "./format";
+
+describe("formatTime", () => {
+  it("writes minutes and padded seconds", () => {
+    expect(formatTime(2.4)).toBe("0:02.4");
+    expect(formatTime(62.46)).toBe("1:02.5");
+    expect(formatTime(59.96)).toBe("1:00.0");
+    expect(formatTime(5.41, 3)).toBe("0:05.410");
+    expect(formatTime(-1)).toBe("0:00.0");
+  });
+});
+
+describe("parseTime", () => {
+  it("reads seconds, m:ss and h:mm:ss, and nothing else", () => {
+    expect(parseTime("62.4")).toBe(62.4);
+    expect(parseTime(" 1:02.4 ")).toBeCloseTo(62.4);
+    expect(parseTime("1:00:03")).toBe(3603);
+    expect(parseTime("1:2:3:4")).toBeUndefined();
+    expect(parseTime("abc")).toBeUndefined();
+    expect(parseTime("")).toBeUndefined();
+  });
+});
+
+describe("formatDb", () => {
+  it("signs the value with a real minus", () => {
+    expect(formatDb(-8)).toBe("−8.0 dB");
+    expect(formatDb(3.24)).toBe("+3.2 dB");
+    expect(formatDb(0)).toBe("0.0 dB");
+  });
+});

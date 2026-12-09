@@ -2,6 +2,11 @@
   "name": "@spectra-peel/library",
   "private": true,
   "type": "module",
+  "scripts": {
+    "serve": "bun src/server/serve.ts",
+    "dev:web": "vite --config web/vite.config.ts",
+    "build:web": "vite build --config web/vite.config.ts"
+  },
   "dependencies": {
     "@derhuerst/ffprobe-static": "5.3.0",
     "@spectra-peel/engine": "workspace:*",
@@ -9,6 +14,13 @@
     "node-taglib-sharp": "6.0.3"
   },
   "devDependencies": {
-    "@types/node": "26.6.5"
+    "@types/node": "26.6.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.1.2",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "vite": "8.3.4",
+    "zustand": "5.0.15"
   }
 }

@@ -19,6 +19,8 @@ export interface StartOptions {
   jobs: number;
   /** How job slots get a worker. Node cannot load the thread entry, so tests under Node pass `inlineWorker`. */
   spawn?: SpawnWorker;
+  /** The built client folder. */
+  dist?: string;
 }
 
 export interface Running {
@@ -79,6 +81,7 @@ export async function startServer(options: StartOptions): Promise<Running> {
       jobs: options.jobs,
       journal,
       workers,
+      ...(options.dist === undefined ? {} : { dist: options.dist }),
     });
     handle = app.handle;
     return {

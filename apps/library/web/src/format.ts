@@ -1,0 +1,20 @@
+/** "m:ss.f", rounded to `digits` decimals before splitting so 59.96 reads "1:00.0". */
+export function formatTime(sec: number, digits = 1): string {
+  const scale = 10 ** digits;
+  const rounded = Math.round(Math.max(0, sec) * scale) / scale;
+  const minutes = Math.floor(rounded / 60);
+  const seconds = (rounded - minutes * 60).toFixed(digits).padStart(digits > 0 ? 3 + digits : 2, "0");
+  return `${minutes}:${seconds}`;
+}
+
+/** Seconds from "62.4", "1:02.4" or "1:00:03"; undefined for anything else. */
+export function parseTime(text: string): number | undefined {
+  const parts = text.trim().split(":");
+  if (parts.length > 3 || parts.some((p) => !/^\d+(\.\d+)?$/.test(p))) return undefined;
+  return parts.reduce((sum, p) => sum * 60 + Number(p), 0);
+}
+
+export function formatDb(db: number): string {
+  const sign = db > 0 ? "+" : db < 0 ? "−" : "";
+  return `${sign}${Math.abs(db).toFixed(1)} dB`;
+}

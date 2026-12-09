@@ -9,6 +9,7 @@ import type { Journal } from "./journal";
 import { ClientLanes } from "./lanes";
 import { registerMedia } from "./media";
 import { registerRead } from "./read";
+import { staticFiles } from "./static";
 import { registerWrites } from "./writes";
 import { ManifestChangedError, type ManifestStore } from "./store";
 
@@ -22,6 +23,8 @@ export interface AppOptions {
   jobs: number;
   journal: Journal;
   workers: TrackWorkers;
+  /** The built client, served for any path no route matches. */
+  dist?: string;
 }
 
 /** Shared by every route module. `templates` is replaced when a job reloads them. */
@@ -100,6 +103,7 @@ export function createApp(options: AppOptions): App {
   registerCuration(deps);
   registerJobs(deps);
   registerMedia(deps);
+  if (options.dist !== undefined) router.fallback = staticFiles(options.dist);
   return {
     hub,
     store: options.store,

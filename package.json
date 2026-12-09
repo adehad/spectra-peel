@@ -6,10 +6,6 @@
     "packages/*"
   ],
   "type": "module",
-  "trustedDependencies": [
-    "@derhuerst/ffprobe-static",
-    "ffmpeg-static"
-  ],
   "scripts": {
     "dev": "bun --filter @spectra-peel/web dev",
     "library": "bun apps/library/src/cli.ts",
@@ -18,10 +14,11 @@
     "lint": "oxlint --type-aware --deny-warnings",
     "fmt": "oxfmt",
     "fmt:check": "oxfmt --check",
-    "typecheck": "tsgo -p packages/engine && tsgo -p apps/web && tsgo -p apps/library && tsgo -p e2e",
+    "typecheck": "tsgo -p packages/engine && tsgo -p apps/web && tsgo -p apps/library && tsgo -p apps/library/web && tsgo -p e2e",
     "test": "vitest run",
     "lint:dup": "jscpd",
-    "e2e": "playwright test"
+    "e2e": "playwright test",
+    "e2e:library": "playwright test -c playwright.library.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "1.64.0",
@@ -36,5 +33,9 @@
   },
   "patchedDependencies": {
     "node-taglib-sharp@6.0.3": "patches/node-taglib-sharp@6.0.3.patch"
-  }
+  },
+  "trustedDependencies": [
+    "@derhuerst/ffprobe-static",
+    "ffmpeg-static"
+  ]
 }

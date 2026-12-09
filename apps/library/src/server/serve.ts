@@ -1,5 +1,6 @@
+import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { foldersOverlap } from "../build";
 import { DEFAULT_PORT, startServer } from "./main";
@@ -49,11 +50,16 @@ async function main(): Promise<void> {
       `--raw (${paths.raw}) and --out (${paths.out}) must not be the same or inside each other`,
     );
   }
+  const dist = resolve(import.meta.dirname, "../../dist");
+  if (!existsSync(join(dist, "index.html"))) {
+    console.warn("the client is not built; run `bun run --cwd apps/library build:web` first");
+  }
   const running = await startServer({
     paths,
     port: whole("port", values.port, 0, 65_535),
     host: values.host,
     jobs: whole("jobs", values.jobs, 1, 64),
+    dist,
   });
   for (const url of lanUrls(running.port)) console.log(`curation app on ${url}`);
 }

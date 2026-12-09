@@ -1,5 +1,5 @@
-import { existsSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
+import { brandedChannel } from "./e2e/branded-browser";
 
 // Without these flags Chromium hands WebGPU to SwiftShader, a CPU rasteriser, and the numbers mean nothing.
 const REAL_GPU = [
@@ -9,27 +9,18 @@ const REAL_GPU = [
   "--force-high-performance-gpu",
 ];
 
-// A branded build, because the tests time what users actually run.
-const CHANNEL = process.platform === "win32" ? "msedge" : "chrome";
-const CHANNEL_PATHS: Record<typeof CHANNEL, string[]> = {
-  chrome: ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome"],
-  msedge: [
-    "C:/Program Files/Microsoft/Edge/Application/msedge.exe",
-    "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
-  ],
-};
-const hasChannel = CHANNEL_PATHS[CHANNEL].some((p) => existsSync(p));
-
 const PORT = Number(process.env["SPECTRA_PORT"] ?? 4173);
 
 export default defineConfig({
   testDir: "e2e",
+  testIgnore: ["library/**"],
   timeout: 60_000,
   workers: 1,
   use: {
     baseURL: `http://localhost:${PORT}`,
     browserName: "chromium",
-    ...(hasChannel ? { channel: CHANNEL } : {}),
+    // A branded build, because the tests time what users actually run.
+    ...brandedChannel(),
     launchOptions: { args: REAL_GPU },
   },
   webServer: {
