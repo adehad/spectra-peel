@@ -1,32 +1,34 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
+import { needsReview } from "../../src/server/wire";
 import { errorText, loadAll, notify, setTab } from "./actions";
+import { Notice } from "./Notice";
 import { useLibrary, type Tab } from "./store";
+import { TracksView } from "./TracksView";
 
-const TABS: readonly { key: Tab; label: string }[] = [
-  { key: "review", label: "Review" },
-  { key: "library", label: "Library" },
-];
-
-const NOTICE_MS = 5000;
-
-function Notice() {
-  const notice = useLibrary((s) => s.notice);
-  useEffect(() => {
-    if (notice === "") return undefined;
-    const timer = window.setTimeout(() => notify(""), NOTICE_MS);
-    return () => window.clearTimeout(timer);
-  }, [notice]);
+function TabButton({ tab, label, count }: { tab: Tab; label: string; count: number | null }) {
+  const current = useLibrary((s) => s.tab);
   return (
-    <output className="notice" aria-live="polite">
-      {notice}
-    </output>
+    <button
+      type="button"
+      className="tab"
+      aria-current={current === tab ? "page" : undefined}
+      onClick={() => setTab(tab)}
+    >
+      {label}
+      {count !== null && (
+        <>
+          {" "}
+          <span className="count">{count}</span>
+        </>
+      )}
+    </button>
   );
 }
 
 export function App() {
-  const tab = useLibrary((s) => s.tab);
   const loaded = useLibrary((s) => s.loaded);
-  const total = useLibrary((s) => s.rows.size);
+  const rows = useLibrary((s) => s.rows);
+  const reviewCount = useMemo(() => [...rows.values()].filter(needsReview).length, [rows]);
   useEffect(() => {
     void loadAll().catch((error: unknown) => notify(errorText(error)));
   }, []);
@@ -34,22 +36,11 @@ export function App() {
     <div className="app">
       <header className="top">
         <nav className="tabs" aria-label="Views">
-          {TABS.map((t) => (
-            <button
-              key={t.key}
-              type="button"
-              className="tab"
-              aria-current={tab === t.key ? "page" : undefined}
-              onClick={() => setTab(t.key)}
-            >
-              {t.label}
-            </button>
-          ))}
+          <TabButton tab="review" label="Review" count={loaded ? reviewCount : null} />
+          <TabButton tab="library" label="Library" count={loaded ? rows.size : null} />
         </nav>
       </header>
-      <main className="view">
-        <p className="empty">{loaded ? `${total} tracks loaded.` : "Loading the library…"}</p>
-      </main>
+      <main className="view">{loaded ? <TracksView /> : <p className="empty">Loading the library…</p>}</main>
       <Notice />
     </div>
   );

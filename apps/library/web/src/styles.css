@@ -9,7 +9,7 @@
   --accent: #1d4fa8;
   --accent-text: #ffffff;
   --focus: #1d4fa8;
-  --amber: #a15c00;
+  --amber: #8f5100;
   --ok: #1b6e35;
   --danger: #b42318;
   --select: #dce6f7;
@@ -72,6 +72,7 @@ body {
   outline-offset: 2px;
 }
 
+/* Every scroller that can hold one is positioned, so the box cannot stretch the page past the viewport. */
 .sr-only {
   position: absolute;
   width: 1px;
@@ -141,7 +142,7 @@ select {
 }
 
 .count {
-  margin-left: 6px;
+  margin-inline-start: 2px;
   font-variant-numeric: tabular-nums;
 }
 
@@ -172,4 +173,145 @@ select {
 
 .notice:empty {
   display: none;
+}
+
+.tracks-view {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 8px 12px;
+  padding: 8px 12px;
+}
+
+.filters label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--dim);
+  font-size: 0.85rem;
+}
+
+.queue-note {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  padding: 0 12px 6px;
+  color: var(--dim);
+}
+
+.table-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.tracks {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.tracks th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--panel);
+  text-align: start;
+  font-weight: 600;
+}
+
+.tracks td {
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--edge);
+  vertical-align: middle;
+}
+
+.row.open td {
+  background: var(--open);
+}
+
+.row:has(.col-select input:checked) td {
+  background: var(--select);
+}
+
+.row.dim td,
+.row.dropped td {
+  color: var(--dim);
+}
+
+.row-open {
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  text-align: start;
+  font-weight: 600;
+}
+
+.row.dim .row-open {
+  font-weight: 400;
+}
+
+.row {
+  cursor: pointer;
+}
+
+.row-open:focus-visible {
+  outline: none;
+}
+
+.row:has(.row-open:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+
+.cover {
+  display: block;
+  border-radius: 4px;
+}
+
+.num {
+  font-variant-numeric: tabular-nums;
+}
+
+.ar,
+[lang="ar"] {
+  font-size: 1.2em;
+}
+
+.est {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-inline-start: 6px;
+  border-radius: 50%;
+  background: var(--amber);
+  vertical-align: middle;
+}
+
+.state.built {
+  color: var(--ok);
+}
+
+.state.stale {
+  color: var(--amber);
+}
+
+.state.failed {
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.flags {
+  color: var(--dim);
 }

@@ -1,3 +1,5 @@
+import type { TrackRow } from "../../src/server/wire";
+
 /** "m:ss.f", rounded to `digits` decimals before splitting so 59.96 reads "1:00.0". */
 export function formatTime(sec: number, digits = 1): string {
   const scale = 10 ** digits;
@@ -18,3 +20,11 @@ export function formatDb(db: number): string {
   const sign = db > 0 ? "+" : db < 0 ? "−" : "";
   return `${sign}${Math.abs(db).toFixed(1)} dB`;
 }
+
+export const cx = (...names: (string | false | undefined)[]): string => names.filter(Boolean).join(" ");
+
+const baseName = (raw: string): string => raw.split("/").at(-1) ?? raw;
+
+/** The title, else the Arabic title, else the input's file name. */
+export const rowTitle = (row: Pick<TrackRow, "tags" | "raw">): string =>
+  row.tags.title?.value ?? row.tags.titleArabic?.value ?? baseName(row.raw);
