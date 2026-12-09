@@ -43,6 +43,7 @@ import { acquireLock, withLock } from "./lock";
 import { DRAFT_TEMPLATES, formatLoo, gatePasses, leaveOneOut, rankFamilies } from "./maqam";
 import { LABEL_COUNT, labelledSamples, labelsCsv, parseLabels, pickLabelTracks } from "./maqamlabels";
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
+import { addModel, ensureModel, isModelId, modelDirs, modelStatus, neededModels } from "./models";
 import { scan } from "./scan";
 import { applyStageSettings, formatStages, pruneStages } from "./stages";
 import { exportRows, foldTitles, importRows } from "./tagsio";
@@ -52,12 +53,13 @@ import { withWorkers } from "./workers";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
-  "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
+  "commands: scan, download, models, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
   "groups, build, stages, maqam, trial, drop, undrop, edit, label, show, status";
 const EDIT_USAGE =
   "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
   "ignore|unset <eventId> | reapply|discard";
 const STAGES_USAGE = "usage: stages set <id> <stage>=on|off [param=value ...]";
+const MODELS_USAGE = "usage: models status | models fetch [ID ...] | models add ID FILE";
 
 const negative = process.argv.slice(2).find((arg) => /^-\.?\d/.test(arg));
 if (negative !== undefined) {
@@ -554,6 +556,39 @@ async function main(): Promise<void> {
         ].join("\n"),
       );
       return;
+    }
+    case "models": {
+      const [sub, ...rest] = args;
+      const dirs = modelDirs(paths.out);
+      if (sub === "status") {
+        for (const s of await modelStatus(dirs)) {
+          const state = !s.cached
+            ? "not cached"
+            : s.hashOk === true
+              ? "cached, hash ok"
+              : "cached, HASH MISMATCH";
+          console.log(
+            `${s.id.padEnd(22)} ${state.padEnd(22)} ${(s.bytes / 1e6).toFixed(1).padStart(6)} MB  ${s.source}`,
+          );
+        }
+        return;
+      }
+      if (sub === "fetch") {
+        const ids = rest.length > 0 ? rest : neededModels(await loadManifest(manifestPath));
+        if (ids.length === 0) console.log("no enabled stage needs a model");
+        for (const id of ids) {
+          if (!isModelId(id)) throw new Error(`unknown model ${id}`);
+          console.log(`ok ${id} ${await ensureModel(id, dirs)}`);
+        }
+        return;
+      }
+      if (sub === "add") {
+        const [id, file] = rest;
+        if (id === undefined || file === undefined || !isModelId(id)) throw new Error(MODELS_USAGE);
+        console.log(`added ${id}: ${await addModel(id, resolve(file), dirs)}`);
+        return;
+      }
+      throw new Error(MODELS_USAGE);
     }
     case "status": {
       const m = await loadManifest(manifestPath);

@@ -26,8 +26,8 @@ export function checksumFor(sums: string, asset: string): string {
   throw new Error(`SHA2-256SUMS has no entry for ${asset}`);
 }
 
-async function fetchBytes(url: string): Promise<Uint8Array> {
-  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+export async function fetchBytes(url: string, timeoutMs = FETCH_TIMEOUT_MS): Promise<Uint8Array> {
+  const response = await fetch(url, { redirect: "follow", signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) throw new Error(`GET ${url} failed: ${response.status}`);
   return new Uint8Array(await response.arrayBuffer());
 }
