@@ -3,6 +3,7 @@ import type { LoadedTemplates, Paths } from "../build";
 import { HttpError, Router, checkHost, checkJson, sendJson } from "./http";
 import { Hub } from "./hub";
 import { registerRead } from "./read";
+import { registerWrites } from "./writes";
 import { ManifestChangedError, type ManifestStore } from "./store";
 
 export interface AppOptions {
@@ -81,6 +82,7 @@ export function createApp(options: AppOptions): App {
   const unsubscribe = options.store.onBlocked((blocked) => hub.broadcast({ type: "manifest", blocked }));
   registerCore(deps);
   registerRead(deps);
+  registerWrites(deps);
   return {
     hub,
     store: options.store,

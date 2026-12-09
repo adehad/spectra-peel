@@ -2,8 +2,9 @@
  * Types and pure helpers shared by the server and the client bundle. Imports from Node-using modules must
  * stay `import type`, or Node code reaches the browser.
  */
+import type { DroppedEdit, EditCommand } from "../curate";
 import { appliedEdits, effectiveTrim } from "../envelope";
-import type { Tags, Track } from "../manifest";
+import type { Stages, Tags, Track } from "../manifest";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -76,6 +77,7 @@ export interface TrackRow {
 
 export interface Summary {
   pendingRemovals: number;
+  stages: StageStatuses;
 }
 
 export interface TracksResponse {
@@ -119,7 +121,102 @@ export function needsReview(row: TrackRow): boolean {
   );
 }
 
-export type ServerEvent = { type: "hello"; blocked: boolean } | { type: "manifest"; blocked: boolean };
+/** Fields only the user changes. Each change raises the track's `rev`, is journaled and can conflict. */
+export const USER_FIELDS = ["tags", "stages", "edits", "excluded", "versionLabel", "reviewedAt"] as const;
+export type UserField = (typeof USER_FIELDS)[number];
+export type UserFields = Pick<Track, UserField>;
+
+export interface StageRow {
+  key: keyof Stages;
+  label: string;
+}
+
+/** The one list of stages, in drawing order. Whether each can run comes from the server's `StageStatus`. */
+export const STAGE_ROWS: readonly StageRow[] = [
+  { key: "chimeTrim", label: "Chime trim" },
+  { key: "loudness", label: "Loudness" },
+  { key: "leveller", label: "Leveller" },
+  { key: "denoise", label: "Denoise" },
+  { key: "singerSplit", label: "Singer split" },
+];
+
+/** What the server reports about a stage. One that is not live is drawn disabled and cannot be patched. */
+export interface StageStatus {
+  live: boolean;
+  /** Why the stage cannot run here, shown beside its toggle. */
+  hint?: string;
+}
+
+export type StageStatuses = Readonly<Record<keyof Stages, StageStatus>>;
+
+/** What the client draws before the first tracks response: every toggle disabled. */
+export const STAGES_UNREPORTED: StageStatuses = {
+  chimeTrim: { live: false },
+  loudness: { live: false },
+  leveller: { live: false },
+  denoise: { live: false },
+  singerSplit: { live: false },
+};
+
+export type TagValue = string | number;
+/** `null` removes the tag. */
+export type TagValues = Partial<Record<TagKey, TagValue | null>>;
+
+export interface TrackPatch {
+  tags?: TagValues;
+  confirm?: TagKey[];
+  stages?: Partial<Stages>;
+  edits?: EditCommand[];
+  versionLabel?: string | null;
+  reviewed?: boolean;
+  excluded?: false;
+}
+
+export interface PatchRequest {
+  clientId: string;
+  rev: number;
+  patch: TrackPatch;
+}
+
+export interface StaleTrack {
+  id: string;
+  rev: number;
+  fields: UserFields;
+}
+
+/** The 409 a PATCH gets when its `rev` is not the track's. A type alias, so it fits an HttpError body. */
+export type StaleReply = { error: "stale"; current: StaleTrack };
+
+export interface BulkRequest {
+  clientId: string;
+  revs: Record<string, number>;
+  patch: TagValues;
+  includeConfirmed: boolean;
+  dryRun: boolean;
+}
+
+export interface FieldCount {
+  changes: number;
+  skippedConfirmed: number;
+}
+
+export interface BulkResult {
+  fields: Partial<Record<TagKey, FieldCount>>;
+  rows: TrackRow[];
+}
+
+/** `dropped` is present only when a `reapply` left ducks or ignores with no event to sit on. */
+export interface PatchReply extends TrackDetail {
+  dropped?: DroppedEdit[];
+}
+
+export const errorCode = (body: unknown): string | undefined =>
+  isRecord(body) && typeof body["error"] === "string" ? body["error"] : undefined;
+
+export type ServerEvent =
+  | { type: "hello"; blocked: boolean }
+  | { type: "manifest"; blocked: boolean }
+  | { type: "changed"; ids: string[]; clientId: string };
 
 export function isServerEvent(value: unknown): value is ServerEvent {
   if (!isRecord(value)) return false;
@@ -127,6 +224,12 @@ export function isServerEvent(value: unknown): value is ServerEvent {
     case "hello":
     case "manifest":
       return typeof value["blocked"] === "boolean";
+    case "changed":
+      return (
+        Array.isArray(value["ids"]) &&
+        value["ids"].every((id: unknown) => typeof id === "string") &&
+        typeof value["clientId"] === "string"
+      );
     default:
       return false;
   }
@@ -145,3 +248,18 @@ export const isTracksResponse = (value: unknown): value is TracksResponse =>
 
 export const isTrackDetail = (value: unknown): value is TrackDetail =>
   isRecord(value) && isRecord(value["track"]) && isTrackRow(value["row"]);
+
+export const isBulkResult = (value: unknown): value is BulkResult =>
+  isRecord(value) && isRecord(value["fields"]) && allRows(value["rows"]);
+
+const isDroppedEdit = (value: unknown): value is DroppedEdit =>
+  isRecord(value) &&
+  (value["kind"] === "duck" || value["kind"] === "ignore") &&
+  typeof value["eventId"] === "string" &&
+  (value["startSec"] === undefined || typeof value["startSec"] === "number");
+
+export const isPatchReply = (value: unknown): value is PatchReply =>
+  isRecord(value) &&
+  isTrackDetail(value) &&
+  (value["dropped"] === undefined ||
+    (Array.isArray(value["dropped"]) && value["dropped"].every(isDroppedEdit)));

@@ -2,6 +2,7 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { buildKeyFor, libraryDir, type LoadedTemplates, type Paths } from "../build";
 import type { Track } from "../manifest";
+import { stageStatuses } from "./stage-status";
 import { eventStatuses, type BuildState, type TrackRow, type TracksResponse } from "./wire";
 
 async function buildState(track: Track, paths: Paths, templates: LoadedTemplates): Promise<BuildState> {
@@ -58,5 +59,8 @@ export async function tracksResponse(
         : Promise.resolve(false),
     ),
   );
-  return { rows, summary: { pendingRemovals: pending.filter(Boolean).length } };
+  return {
+    rows,
+    summary: { pendingRemovals: pending.filter(Boolean).length, stages: await stageStatuses(paths) },
+  };
 }
