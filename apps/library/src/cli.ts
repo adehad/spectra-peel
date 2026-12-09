@@ -4,7 +4,6 @@ import { parseArgs } from "node:util";
 import {
   analyseTrack,
   binDir,
-  buildTrack,
   foldersOverlap,
   inputPath,
   metaDir,
@@ -13,7 +12,6 @@ import {
   sourcesDir,
   stamp,
   templatesDir,
-  type BuildContext,
   type Paths,
 } from "./build";
 import { CHIME_RATE, loadTemplates, saveTemplate } from "./chime";
@@ -39,7 +37,7 @@ import {
   type MatchOptions,
 } from "./fingerprint";
 import { buildGroups, clusterPartners, formatGroups } from "./groups";
-import { assignPaths, setVersionLabel } from "./ledger";
+import { allocatePath, assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
 import {
   TAG_KEYS,
@@ -52,6 +50,8 @@ import {
 } from "./manifest";
 import { scan } from "./scan";
 import { exportRows, foldTitles, importRows } from "./tagsio";
+import { TrackJobError, applyTrackOutput } from "./track-work";
+import { withWorkers } from "./workers";
 import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
@@ -104,6 +104,8 @@ function seconds(label: string, text: string): number {
   if (!Number.isFinite(n) || n < 0) throw new Error(`${label} must be a number of seconds, got ${text}`);
   return n;
 }
+
+const warn = (line: string): void => console.warn(line);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -301,18 +303,24 @@ async function main(): Promise<void> {
         const todo = selectTracks(m);
         let done = 0;
         let failures = 0;
-        await pool(todo, jobs, async (t) => {
-          try {
-            const before = t.analysis;
-            const analysis = await analyseTrack(t, paths, templates, values.force);
-            const outcome = analysis === before ? "unchanged" : "analysed";
-            console.log(`[${++done}/${todo.length}] ${outcome}, ${analysis.events.length} events ${t.raw}`);
-          } catch (error) {
-            failures++;
-            console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${message(error)}`);
-          }
-          await save();
-        });
+        await withWorkers(jobs, (workers) =>
+          pool(todo, jobs, async (t) => {
+            try {
+              const output = await workers.run(
+                { kind: "analyse", track: t, force: values.force },
+                { paths, templates },
+              );
+              applyTrackOutput(t, output);
+              console.log(
+                `[${++done}/${todo.length}] ${output.outcome}, ${output.analysis.events.length} events ${t.raw}`,
+              );
+            } catch (error) {
+              failures++;
+              console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${message(error)}`);
+            }
+            await save();
+          }),
+        );
         if (failures > 0) process.exitCode = 1;
       });
     }
@@ -371,21 +379,30 @@ async function main(): Promise<void> {
         for (const name of templates.skipped)
           console.warn(`warning: template ${name} is corrupt and was skipped`);
         const todo = selectTracks(m);
-        const ctx: BuildContext = { manifest: m, paths, templates, log: (line) => console.warn(line) };
         let done = 0;
         let failures = 0;
-        await pool(todo, jobs, async (t) => {
-          try {
-            const outcome = await buildTrack(t, ctx, values.force);
-            delete t.buildError;
-            console.log(`[${++done}/${todo.length}] ${outcome} ${t.result?.output ?? t.raw}`);
-          } catch (error) {
-            failures++;
-            t.buildError = message(error);
-            console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${t.buildError}`);
-          }
-          await save();
-        });
+        await withWorkers(jobs, (workers) =>
+          pool(todo, jobs, async (t) => {
+            try {
+              allocatePath(m, t);
+              const output = await workers.run(
+                { kind: "build", track: t, ledger: { ...m.paths }, force: values.force },
+                { paths, templates },
+                warn,
+              );
+              applyTrackOutput(t, output);
+              delete t.buildError;
+              console.log(`[${++done}/${todo.length}] ${output.outcome} ${t.result?.output ?? t.raw}`);
+            } catch (error) {
+              failures++;
+              if (error instanceof TrackJobError && error.partial !== undefined)
+                applyTrackOutput(t, error.partial);
+              t.buildError = message(error);
+              console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${t.buildError}`);
+            }
+            await save();
+          }),
+        );
         for (const removed of await pruneStale(m, paths)) console.log(`removed stale ${removed}`);
         if (failures > 0) process.exitCode = 1;
       });

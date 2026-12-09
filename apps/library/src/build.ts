@@ -103,6 +103,9 @@ export interface Paths {
 
 export type LoadedTemplates = Awaited<ReturnType<typeof loadTemplates>>;
 
+/** Flags that analysis and builds set, and so the only ones a job result may change. */
+export const PIPELINE_FLAGS = ["edits-stale", "loudness-capped", "limited", "silent", "peak-over"] as const;
+
 export interface BuildContext {
   manifest: Manifest;
   paths: Paths;
@@ -340,6 +343,9 @@ export async function buildTrack(
   await mkdir(dirname(output), { recursive: true });
   const art = await coverJpeg(coverSource);
   const part = output.replace(/\.opus$/, ".part.opus");
+  // A worker that died mid-build leaves its part file, and its ffmpeg may still hold it open; on Windows
+  // this fails the build instead of letting two encoders write one file.
+  await rm(part, { force: true });
   const lengthSec = trim.endSec - trim.startSec;
   try {
     const done = await encodeWithPeakCheck(

@@ -1,0 +1,143 @@
+import { threadId } from "node:worker_threads";
+import { PIPELINE_FLAGS, analyseTrack, buildTrack, type LoadedTemplates, type Paths } from "./build";
+import { appliedEdits } from "./envelope";
+import { newManifest, setFlag, type Analysis, type BuildResult, type Manifest, type Track } from "./manifest";
+
+/**
+ * One track's analysis or build. `track` is a copy. `ledger` is the caller's path ledger after it claimed
+ * this track's path, so the build lands where the caller expects.
+ */
+export type TrackJob =
+  | { kind: "analyse"; track: Track; force: boolean }
+  | { kind: "build"; track: Track; ledger: Record<string, string>; force: boolean };
+
+export interface WorkerSetup {
+  paths: Paths;
+  templates: LoadedTemplates;
+}
+
+export interface JobMessage extends WorkerSetup {
+  id: number;
+  job: TrackJob;
+}
+
+/** The pipeline-owned fields a job leaves on its copy of the track. */
+export interface TrackPartial {
+  analysis: Analysis;
+  flags: string[];
+  result?: BuildResult;
+}
+
+/** What a job computed. `threadId` is the thread that ran it. */
+export interface TrackOutput extends TrackPartial {
+  outcome: "analysed" | "built" | "unchanged";
+  threadId: number;
+}
+
+export type WorkerReply =
+  | { type: "progress"; id: number; line: string }
+  | { type: "done"; id: number; output: TrackOutput }
+  | { type: "failed"; id: number; message: string; partial?: TrackPartial };
+
+/** A job that threw. `partial` holds what it computed before failing, such as a build's fresh analysis. */
+export class TrackJobError extends Error {
+  readonly partial: TrackPartial | undefined;
+
+  constructor(message: string, partial?: TrackPartial, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "TrackJobError";
+    this.partial = partial;
+  }
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const isPartial = (value: unknown): value is TrackPartial =>
+  isObject(value) && isObject(value["analysis"]) && Array.isArray(value["flags"]);
+
+export function isJobMessage(value: unknown): value is JobMessage {
+  if (!isObject(value) || typeof value["id"] !== "number") return false;
+  if (!isObject(value["paths"]) || !isObject(value["templates"])) return false;
+  const job = value["job"];
+  return isObject(job) && (job["kind"] === "analyse" || job["kind"] === "build") && isObject(job["track"]);
+}
+
+/** The id of a message that carries a numeric one, so even a malformed job can be answered. */
+export const messageId = (value: unknown): number | undefined =>
+  isObject(value) && typeof value["id"] === "number" ? value["id"] : undefined;
+
+export function isWorkerReply(value: unknown): value is WorkerReply {
+  if (!isObject(value) || typeof value["id"] !== "number") return false;
+  switch (value["type"]) {
+    case "progress":
+      return typeof value["line"] === "string";
+    case "done":
+      return isObject(value["output"]);
+    case "failed":
+      return (
+        typeof value["message"] === "string" &&
+        (value["partial"] === undefined || isPartial(value["partial"]))
+      );
+    default:
+      return false;
+  }
+}
+
+/** The `failed` reply for a job that threw, carrying its partial fields when it has them. */
+export function failedReply(id: number, error: unknown): WorkerReply {
+  const message = error instanceof Error ? error.message : String(error);
+  const partial = error instanceof TrackJobError ? error.partial : undefined;
+  return partial === undefined ? { type: "failed", id, message } : { type: "failed", id, message, partial };
+}
+
+const partialOf = (track: Track): TrackPartial | undefined =>
+  track.analysis === undefined
+    ? undefined
+    : {
+        analysis: track.analysis,
+        flags: track.flags,
+        ...(track.result === undefined ? {} : { result: track.result }),
+      };
+
+/**
+ * Runs one job on the calling thread, against the copy of the track the message carries. A build that
+ * fails throws `TrackJobError` with whatever analysis it reached.
+ */
+export async function runTrackJob(message: JobMessage, log: (line: string) => void): Promise<TrackOutput> {
+  const { job, paths, templates } = message;
+  const { track } = job;
+  if (job.kind === "analyse") {
+    const before = track.analysis;
+    const analysis = await analyseTrack(track, paths, templates, job.force);
+    return {
+      outcome: analysis === before ? "unchanged" : "analysed",
+      analysis,
+      flags: track.flags,
+      threadId,
+    };
+  }
+  const manifest: Manifest = { ...newManifest([track]), paths: { ...job.ledger } };
+  let outcome: "built" | "unchanged";
+  try {
+    outcome = await buildTrack(track, { manifest, paths, templates, log }, job.force);
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error);
+    throw new TrackJobError(text, partialOf(track), { cause: error });
+  }
+  const partial = partialOf(track);
+  if (partial === undefined) throw new Error(`${track.id} was built without an analysis`);
+  return { outcome, ...partial, threadId };
+}
+
+/**
+ * Copies a job's pipeline-owned fields onto the live track. User-owned fields and flags the pipeline does
+ * not own may have changed while the job ran, so they are left alone, and `edits-stale` is derived again
+ * from the edits as they are now.
+ */
+export function applyTrackOutput(track: Track, output: TrackPartial): void {
+  track.analysis = output.analysis;
+  for (const flag of PIPELINE_FLAGS) setFlag(track, flag, output.flags.includes(flag));
+  if (output.result !== undefined) track.result = output.result;
+  setFlag(track, "edits-stale", appliedEdits(track.edits, output.analysis.inputStamp).stale);
+}

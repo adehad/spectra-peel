@@ -1,0 +1,129 @@
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { libraryDir, type Paths } from "./build";
+import { allocatePath, desiredPath } from "./ledger";
+import { newManifest, type Manifest, type Track } from "./manifest";
+import { scan } from "./scan";
+import { writeAudio } from "./testing/audio";
+import { NO_TEMPLATES } from "./testing/fixture";
+import { removeTemp } from "./testing/temp";
+import {
+  TrackJobError,
+  applyTrackOutput,
+  runTrackJob,
+  type JobMessage,
+  type TrackJob,
+  type TrackOutput,
+} from "./track-work";
+
+const RATE = 48_000;
+const root = mkdtempSync(join(tmpdir(), "library-track-work-"));
+const paths = { raw: join(root, "raw"), out: join(root, "out") };
+let manifest: Manifest;
+
+beforeAll(async () => {
+  mkdirSync(join(paths.raw, "Dhikr", "W"), { recursive: true });
+  const tone = Float32Array.from(
+    { length: 4 * RATE },
+    (_, i) => 0.1 * Math.sin((2 * Math.PI * 440 * i) / RATE),
+  );
+  writeAudio(join(paths.raw, "Dhikr", "W", "01 One.wav"), tone, RATE);
+  manifest = newManifest();
+  const { failed } = await scan(paths.raw, manifest);
+  if (failed.length > 0) throw new Error("scan failed");
+});
+afterAll(() => removeTemp(root));
+
+function only(): Track {
+  const track = manifest.tracks[0];
+  if (track === undefined) throw new Error("no track");
+  return track;
+}
+
+const message = (job: TrackJob, at: Paths = paths): JobMessage => ({
+  id: 0,
+  job,
+  paths: at,
+  templates: NO_TEMPLATES,
+});
+const quiet = (): void => undefined;
+
+describe("runTrackJob", () => {
+  it("analyses a copy, and reports unchanged once that analysis is applied", async () => {
+    const track = only();
+    const first = await runTrackJob(
+      message({ kind: "analyse", track: structuredClone(track), force: false }),
+      quiet,
+    );
+    expect(first.outcome).toBe("analysed");
+    expect(track.analysis).toBeUndefined();
+    applyTrackOutput(track, first);
+    const again = await runTrackJob(
+      message({ kind: "analyse", track: structuredClone(track), force: false }),
+      quiet,
+    );
+    expect(again.outcome).toBe("unchanged");
+  });
+
+  it("builds to the path the caller claimed, even when the ledger numbered it", async () => {
+    const track = only();
+    manifest.paths[desiredPath(track).toLowerCase()] = "someone-else";
+    const relative = allocatePath(manifest, track);
+    expect(relative).toMatch(/ \(2\)\.opus$/);
+    const output = await runTrackJob(
+      message({ kind: "build", track: structuredClone(track), ledger: { ...manifest.paths }, force: false }),
+      quiet,
+    );
+    expect(output.outcome).toBe("built");
+    expect(output.result?.output).toBe(relative);
+    expect(existsSync(join(libraryDir(paths), relative))).toBe(true);
+  });
+
+  it("fails a build that cannot write its output, carrying the analysis it reached", async () => {
+    const blocked = { raw: paths.raw, out: join(root, "blocked") };
+    mkdirSync(blocked.out);
+    writeFileSync(libraryDir(blocked), "a file where the library folder belongs");
+    const track = structuredClone(only());
+    delete track.analysis;
+    const run = runTrackJob(
+      message({ kind: "build", track, ledger: { ...manifest.paths }, force: false }, blocked),
+      quiet,
+    );
+    const error: unknown = await run.catch((caught: unknown) => caught);
+    if (!(error instanceof TrackJobError)) throw new Error("expected a TrackJobError");
+    expect(error.partial?.analysis.inputStamp).toBe(only().analysis?.inputStamp);
+    expect(error.partial?.result).toBeUndefined();
+  });
+});
+
+describe("applyTrackOutput", () => {
+  it("writes pipeline fields only, and derives edits-stale from the edits as they are now", () => {
+    const track = structuredClone(only());
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("not analysed");
+    const output: TrackOutput = {
+      outcome: "analysed",
+      analysis,
+      flags: ["edits-stale", "silent"],
+      threadId: 1,
+    };
+    track.tags.title = { value: "Typed meanwhile", status: "confirmed" };
+    track.edits = { inputStamp: analysis.inputStamp, ducks: [], ignored: [] };
+    applyTrackOutput(track, output);
+    expect(track.tags.title).toEqual({ value: "Typed meanwhile", status: "confirmed" });
+    expect(track.edits.inputStamp).toBe(analysis.inputStamp);
+    expect(track.flags).toEqual(["silent"]);
+    expect(output.flags).toEqual(["edits-stale", "silent"]);
+  });
+
+  it("leaves flags the pipeline does not own as they are on the live track", () => {
+    const track = structuredClone(only());
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("not analysed");
+    track.flags = ["download-failed", "limited"];
+    applyTrackOutput(track, { analysis, flags: ["silent", "meta-failed", "length-mismatch"] });
+    expect(track.flags).toEqual(["download-failed", "silent"]);
+  });
+});
