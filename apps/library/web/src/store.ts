@@ -3,6 +3,7 @@ import type { Track } from "../../src/manifest";
 import {
   STAGES_UNREPORTED,
   type BuildState,
+  type FieldCount,
   type JobStatus,
   type Summary,
   type TagKey,
@@ -33,6 +34,29 @@ export interface Draft {
   conflict: boolean;
 }
 
+/**
+ * The bulk bar's inputs and last preview, kept here so they outlive the bar while the editor covers the
+ * table. `result` belongs to the request string it answered.
+ */
+export interface BulkDraft {
+  key: TagKey;
+  text: string;
+  /** An empty value removes the field only when this is ticked, so a forgotten value cannot clear it. */
+  clear: boolean;
+  includeConfirmed: boolean;
+  round: number;
+  result: { request: string; count: FieldCount } | null;
+}
+
+const NO_BULK: BulkDraft = {
+  key: "performer",
+  text: "",
+  clear: false,
+  includeConfirmed: false,
+  round: 0,
+  result: null,
+};
+
 export interface LibraryState {
   loaded: boolean;
   rows: ReadonlyMap<string, TrackRow>;
@@ -46,6 +70,7 @@ export interface LibraryState {
   openId: string | null;
   details: ReadonlyMap<string, Track>;
   drafts: ReadonlyMap<string, Draft>;
+  bulk: BulkDraft;
   online: boolean;
   blocked: boolean;
   job: JobStatus | null;
@@ -65,6 +90,7 @@ export const useLibrary = create<LibraryState>()(() => ({
   openId: null,
   details: new Map(),
   drafts: new Map(),
+  bulk: NO_BULK,
   online: true,
   blocked: false,
   job: null,

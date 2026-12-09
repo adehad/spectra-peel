@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
-import { TAG_LABELS, TAG_ORDER, isTagKey, type FieldCount, type TagKey } from "../../src/server/wire";
+import { TAG_LABELS, TAG_ORDER, isTagKey, type FieldCount } from "../../src/server/wire";
 import { bulkEdit, errorText, loadAll, notify } from "./actions";
 import { ApiError } from "./api";
-import { useLibrary } from "./store";
+import { useLibrary, type BulkDraft } from "./store";
 
 const PREVIEW_DELAY_MS = 250;
 const STALE_TEXT = "Some rows changed elsewhere; check the new preview before applying";
@@ -10,6 +10,9 @@ const STALE_TEXT = "Some rows changed elsewhere; check the new preview before ap
 const NO_CHANGES: FieldCount = { changes: 0, skippedConfirmed: 0 };
 
 const isStale = (error: unknown): boolean => error instanceof ApiError && error.code === "stale";
+
+const setBulk = (change: Partial<BulkDraft>): void =>
+  useLibrary.setState((s) => ({ bulk: { ...s.bulk, ...change } }));
 
 /**
  * Every change is previewed with a dry run first, again whenever a selected row changes; confirmed values are
@@ -22,13 +25,8 @@ export function BulkBar() {
   const rows = useLibrary((s) => s.rows);
   const ids = useMemo(() => [...selected], [selected]);
   const revs = useMemo(() => ids.map((id) => rows.get(id)?.rev ?? 0).join(","), [ids, rows]);
-  const [key, setKey] = useState<TagKey>("performer");
-  const [text, setText] = useState("");
-  const [clear, setClear] = useState(false);
-  const [includeConfirmed, setIncludeConfirmed] = useState(false);
-  const [result, setResult] = useState<{ request: string; count: FieldCount } | null>(null);
+  const { key, text, clear, includeConfirmed, round, result } = useLibrary((s) => s.bulk);
   const [failure, setFailure] = useState<{ ids: readonly string[]; message: string } | null>(null);
-  const [round, setRound] = useState(0);
   const [busy, setBusy] = useState(false);
   const value = clear ? "" : text;
   const waiting = !clear && text.trim() === "";
@@ -44,7 +42,7 @@ export function BulkBar() {
       try {
         const count = await bulkEdit(ids, key, value, includeConfirmed, true);
         if (!live) return;
-        setResult({ request, count });
+        setBulk({ result: { request, count } });
         setFailure((f) => (f?.message === STALE_TEXT ? f : null));
       } catch (e) {
         if (!live) return;
@@ -74,8 +72,7 @@ export function BulkBar() {
       if (isStale(e)) await loadAll().catch((reload: unknown) => setError(errorText(reload)));
     } finally {
       setBusy(false);
-      setClear(false);
-      setRound((r) => r + 1);
+      setBulk({ clear: false, round: useLibrary.getState().bulk.round + 1 });
     }
   };
 
@@ -88,8 +85,7 @@ export function BulkBar() {
           value={key}
           onChange={(e) => {
             if (!isTagKey(e.target.value)) return;
-            setKey(e.target.value);
-            setClear(false);
+            setBulk({ key: e.target.value, clear: false });
             setFailure(null);
           }}
         >
@@ -107,7 +103,7 @@ export function BulkBar() {
           value={text}
           disabled={clear}
           onChange={(e) => {
-            setText(e.target.value);
+            setBulk({ text: e.target.value });
             setFailure(null);
           }}
         />
@@ -117,7 +113,7 @@ export function BulkBar() {
           type="checkbox"
           checked={includeConfirmed}
           onChange={(e) => {
-            setIncludeConfirmed(e.target.checked);
+            setBulk({ includeConfirmed: e.target.checked });
             setFailure(null);
           }}
         />
@@ -128,7 +124,7 @@ export function BulkBar() {
           type="checkbox"
           checked={clear}
           onChange={(e) => {
-            setClear(e.target.checked);
+            setBulk({ clear: e.target.checked });
             setFailure(null);
           }}
         />

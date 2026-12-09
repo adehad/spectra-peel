@@ -14,6 +14,7 @@ import { ApiError, OfflineError, api, clientId } from "./api";
 import { viewIds } from "./filters";
 import { draftKey, useLibrary, type Draft, type Filters, type Tab } from "./store";
 import { parseTag } from "./tags";
+import { isNarrow } from "./useNarrow";
 
 export function notify(text: string): void {
   useLibrary.setState({ notice: text });
@@ -107,12 +108,35 @@ export function openTrack(id: string): void {
   void refreshTrack(id).catch((error: unknown) => notify(errorText(error)));
 }
 
-export function closeTrack(): void {
+function closeTrack(): void {
   useLibrary.setState({ openId: null });
 }
 
-export function focusRow(id: string): void {
+function focusRow(id: string): void {
   document.querySelector<HTMLElement>(`[data-row="${CSS.escape(id)}"]`)?.focus();
+}
+
+export const EDITOR_BACK_ID = "editor-back";
+
+/**
+ * Focuses the open track's row. When the editor covers the table it saves typed values and closes first, or
+ * stays open on a value it could not save.
+ */
+export async function returnToRow(id: string): Promise<void> {
+  if (!isNarrow()) {
+    focusRow(id);
+    return;
+  }
+  await flushDrafts(id);
+  if (stopAtUnsaved(id)) return;
+  closeTrack();
+  requestAnimationFrame(() => focusRow(id));
+}
+
+/** Focuses where the user picks up after moving to a track: its row, or the editor when it covers the table. */
+export function focusOpened(id: string): void {
+  if (isNarrow()) document.getElementById(EDITOR_BACK_ID)?.focus();
+  else focusRow(id);
 }
 
 /** Sets one tag on every listed track, or with `dryRun` only counts what that would change. */
@@ -273,6 +297,18 @@ function nextRow(id: string): string | null {
 
 export const tagInputId = (key: TagKey): string => `tag-${key}`;
 
+/** After `flushDrafts`: focuses the first value still unsaved, if any, and says whether there was one. */
+function stopAtUnsaved(id: string): boolean {
+  const { drafts } = useLibrary.getState();
+  const left = TAG_ORDER.find((key) => drafts.has(draftKey(id, key)));
+  if (left === undefined) return false;
+  if (drafts.get(draftKey(id, left))?.conflict === true) {
+    notify(`${TAG_LABELS[left]} changed elsewhere; re-apply or change it before moving on`);
+  }
+  document.getElementById(tagInputId(left))?.focus();
+  return true;
+}
+
 /**
  * Confirms every remaining estimated tag and records the review; events are left as they are. A typed value
  * that could not be saved (it does not parse, it conflicts, or the server is unreachable) stops it, and
@@ -280,15 +316,7 @@ export const tagInputId = (key: TagKey): string => `tag-${key}`;
  */
 export async function confirmAndNext(id: string): Promise<void> {
   await flushDrafts(id);
-  const { drafts } = useLibrary.getState();
-  const left = TAG_ORDER.find((key) => drafts.has(draftKey(id, key)));
-  if (left !== undefined) {
-    if (drafts.get(draftKey(id, left))?.conflict === true) {
-      notify(`${TAG_LABELS[left]} changed elsewhere; re-apply or change it before confirming`);
-    }
-    document.getElementById(tagInputId(left))?.focus();
-    return;
-  }
+  if (stopAtUnsaved(id)) return;
   const row = useLibrary.getState().rows.get(id);
   if (row === undefined) return;
   const confirm = TAG_ORDER.filter((key) => row.tags[key]?.status === "estimated");
@@ -303,7 +331,7 @@ export async function confirmAndNext(id: string): Promise<void> {
     return;
   }
   openTrack(next);
-  focusRow(next);
+  focusOpened(next);
 }
 
 /** "title and edits", naming each skipped field once whatever the track. */

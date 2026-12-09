@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { confirmAndNext, focusRow, undo } from "./actions";
+import { confirmAndNext, returnToRow, undo } from "./actions";
 import { currentPlayer } from "./player";
 import { useLibrary } from "./store";
 
@@ -80,7 +80,7 @@ export function useKeys(): void {
       e.preventDefault();
       if (action === "undo") void undo();
       else if (openId === null) return;
-      else if (action === "focus-row") focusRow(openId);
+      else if (action === "focus-row") void returnToRow(openId);
       else if (action === "toggle-play") currentPlayer()?.toggle();
       else if (action === "switch-side") currentPlayer()?.switchSide();
       else void confirmAndNext(openId);

@@ -3,6 +3,7 @@ import type { DroppedEdit } from "../../src/curate";
 import type { Track } from "../../src/manifest";
 import type { TrackRow } from "../../src/server/wire";
 import { AbControls } from "./AbControls";
+import { EDITOR_BACK_ID, returnToRow } from "./actions";
 import { BuildStrip } from "./BuildStrip";
 import { EventPanel } from "./EventPanel";
 import { buildFacts, rowTitle } from "./format";
@@ -144,18 +145,27 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
   );
 }
 
-export function Drawer({ id }: { id: string }) {
+/** Full screen, the editor covers the table and has a Back button instead of the height resizer. */
+export function Drawer({ id, fullScreen = false }: { id: string; fullScreen?: boolean }) {
   const track = useLibrary((s) => s.details.get(id));
   const row = useLibrary((s) => s.rows.get(id));
   const [height, setHeight] = useDrawerHeight();
   const style = useMemo(() => ({ height: `${height}px` }), [height]);
   return (
     <section
-      className="drawer"
-      style={style}
+      className={fullScreen ? "drawer full" : "drawer"}
+      style={fullScreen ? undefined : style}
       aria-label={row === undefined ? "Editor" : `Editor for ${rowTitle(row)}`}
     >
-      <Resizer height={height} onResize={setHeight} />
+      {fullScreen ? (
+        <div className="drawer-bar">
+          <button type="button" id={EDITOR_BACK_ID} onClick={() => void returnToRow(id)}>
+            ← Back to the table
+          </button>
+        </div>
+      ) : (
+        <Resizer height={height} onResize={setHeight} />
+      )}
       {track === undefined || row === undefined ? (
         <p className="empty">Loading the track…</p>
       ) : (

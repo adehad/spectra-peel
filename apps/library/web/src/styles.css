@@ -161,6 +161,7 @@ select {
 
 .notice {
   position: fixed;
+  z-index: 10;
   bottom: 12px;
   left: 50%;
   transform: translateX(-50%);
@@ -492,9 +493,11 @@ select {
   pointer-events: none;
 }
 
+/* Above the trim handles' hit areas, which can be wider than their drawn line; a handle stays reachable below. */
 .marker {
   position: absolute;
   top: 0;
+  z-index: 2;
   width: 24px;
   height: 24px;
   min-height: 0;
@@ -775,4 +778,101 @@ input.time {
   position: absolute;
   inset: 0;
   pointer-events: none;
+}
+
+.drawer-bar {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  flex: none;
+  padding: 4px 8px;
+  border-bottom: 1px solid var(--edge);
+  background: var(--panel);
+}
+
+@media (max-width: 899px) {
+  :root {
+    font-size: 16px;
+  }
+
+  .col-wide {
+    display: none;
+  }
+
+  button,
+  input,
+  select,
+  summary,
+  .row-open {
+    min-height: 44px;
+  }
+
+  button,
+  summary {
+    min-width: 44px;
+  }
+
+  label.inline,
+  .bulk > strong,
+  .bulk-preview {
+    min-height: 44px;
+  }
+
+  /* iOS Safari zooms the page into any field whose text is under 16 px. */
+  input,
+  select {
+    font-size: 1rem;
+  }
+
+  /* The filters and the queue scroll away with the rows, so a short screen still shows several rows. */
+  .view {
+    overflow: auto;
+  }
+
+  .tracks-view {
+    flex: none;
+  }
+
+  .table-wrap {
+    overflow: visible;
+  }
+
+  .tracks .col-select input {
+    width: 44px;
+    height: 44px;
+    margin: 0;
+  }
+
+  .marker {
+    width: 44px;
+    height: 44px;
+    margin-left: -22px;
+  }
+
+  .trim-handle {
+    width: 44px;
+    margin-left: -22px;
+  }
+
+  .trim-handle::before {
+    left: 21px;
+  }
+
+  .drawer.full {
+    position: fixed;
+    inset: 0;
+    z-index: 5;
+    height: auto;
+    border-top: 0;
+    scroll-padding-top: 56px;
+  }
+
+  .strip.zoom {
+    height: 120px;
+  }
+
+  .top {
+    gap: 6px;
+    padding: 4px 8px;
+  }
 }

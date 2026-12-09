@@ -1,6 +1,6 @@
-import { useEffect, useMemo } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { needsReview } from "../../src/server/wire";
-import { errorText, loadAll, notify, setTab } from "./actions";
+import { errorText, focusOpened, loadAll, notify, setTab } from "./actions";
 import { BuildBanner } from "./BuildBanner";
 import { Drawer } from "./Drawer";
 import { connect } from "./events";
@@ -8,6 +8,7 @@ import { useKeys } from "./keys";
 import { Notice } from "./Notice";
 import { useLibrary, type Tab } from "./store";
 import { TracksView } from "./TracksView";
+import { useNarrow } from "./useNarrow";
 
 function TabButton({ tab, label, count }: { tab: Tab; label: string; count: number | null }) {
   const current = useLibrary((s) => s.tab);
@@ -34,10 +35,19 @@ export function App() {
   const rows = useLibrary((s) => s.rows);
   const reviewCount = useMemo(() => [...rows.values()].filter(needsReview).length, [rows]);
   const openId = useLibrary((s) => s.openId);
+  const narrow = useNarrow();
+  const wasNarrow = useRef(narrow);
   useEffect(() => {
     void loadAll().catch((error: unknown) => notify(errorText(error)));
     return connect();
   }, []);
+  useEffect(() => {
+    if (wasNarrow.current === narrow) return;
+    wasNarrow.current = narrow;
+    // Crossing the breakpoint with a track open unmounts the table or the Back bar, which may hold focus.
+    const { openId: id } = useLibrary.getState();
+    if (id !== null) focusOpened(id);
+  }, [narrow]);
   useKeys();
   return (
     <div className="app">
@@ -49,8 +59,9 @@ export function App() {
         <BuildBanner />
       </header>
       <main className="view">
-        {loaded ? <TracksView /> : <p className="empty">Loading the library…</p>}
-        {loaded && openId !== null && <Drawer id={openId} />}
+        {!loaded && <p className="empty">Loading the library…</p>}
+        {loaded && !(narrow && openId !== null) && <TracksView />}
+        {loaded && openId !== null && <Drawer id={openId} fullScreen={narrow} />}
       </main>
       <Notice />
     </div>
