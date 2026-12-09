@@ -1,7 +1,11 @@
 import type { Trim } from "./ffmpeg";
-import type { Duck, Edits } from "./manifest";
+import type { Duck, Edits, Track } from "./manifest";
 
 export const RAMP_SEC = 0.02;
+
+/** The duration of the file analyse and build read: the downloaded source when it is used, else the raw file. */
+export const inputDuration = (track: Pick<Track, "download" | "info">): number =>
+  track.download?.status === "used" ? track.download.durationSec : track.info.durationSec;
 
 export function effectiveTrim(chime: Trim, edits: Edits | undefined): Trim {
   return { startSec: edits?.trimStartSec ?? chime.startSec, endSec: edits?.trimEndSec ?? chime.endSec };

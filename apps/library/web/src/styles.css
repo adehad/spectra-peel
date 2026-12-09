@@ -389,6 +389,7 @@ select {
   border-top: 2px solid var(--edge);
   background: var(--bg);
   overflow: auto;
+  scroll-padding-top: 24px;
 }
 
 .resizer {
@@ -597,4 +598,129 @@ select {
   border-width: 2px;
   border-color: var(--danger);
   background: var(--error-bg);
+}
+
+.trim-handle {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 24px;
+  min-height: 0;
+  margin-left: -12px;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  cursor: ew-resize;
+  touch-action: none;
+}
+
+.trim-handle::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 11px;
+  width: 2px;
+  background: var(--accent);
+}
+
+.trim-handle:focus-visible {
+  outline-offset: -2px;
+}
+
+.event-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 260px;
+}
+
+.event-panel h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 12px;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--dim);
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions label.inline {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+input.gain {
+  width: 5em;
+}
+
+button.suggested {
+  border-width: 2px;
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+.trim-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+}
+
+.trim-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.trim-row label.inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 11em;
+}
+
+input.time {
+  width: 7.5em;
+  font-variant-numeric: tabular-nums;
+}
+
+.stale-edits {
+  padding: 8px 12px;
+  border: 1px solid var(--banner-edge);
+  border-radius: 6px;
+  background: var(--banner);
+}
+
+.stale-edits p {
+  margin: 0 0 4px;
+}
+
+.greyed {
+  margin: 0 0 6px;
+  color: var(--dim);
 }

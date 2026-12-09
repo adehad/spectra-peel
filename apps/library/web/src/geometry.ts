@@ -56,3 +56,6 @@ export function trimsOf(
 
 /** Where to centre a stroke `lineWidth` device pixels wide near `x` so it covers whole pixels. */
 export const crisp = (x: number, lineWidth: number): number => Math.round(x - lineWidth / 2) + lineWidth / 2;
+
+export const editsStale = (track: Pick<Track, "analysis" | "edits">): boolean =>
+  track.analysis !== undefined && appliedEdits(track.edits, track.analysis.inputStamp).stale;

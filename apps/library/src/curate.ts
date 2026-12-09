@@ -1,10 +1,10 @@
+import { inputDuration } from "./envelope";
 import { eventId } from "./events";
 import { pairKey } from "./groups";
 import { LabelTakenError, labelOwner } from "./ledger";
 import {
   TAG_KEYS,
   bumpRev,
-  inputDuration,
   type Duck,
   type Edits,
   type FieldStatus,

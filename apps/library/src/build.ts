@@ -5,12 +5,11 @@ import { dirname, isAbsolute, join, relative as relativeTo, resolve, sep } from 
 import { PeaksBuilder, type LoudnessResult } from "@spectra-peel/engine";
 import { analyseInput, saveOutputPeaks } from "./analyse";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
-import { DuckEnvelope, appliedEdits, effectiveTrim, splitDucks } from "./envelope";
+import { DuckEnvelope, appliedEdits, effectiveTrim, inputDuration, splitDucks } from "./envelope";
 import { PCM_RATE, coverJpeg, encodeOpus, encodeOpusFromPcm, measureLoudness, type Trim } from "./ffmpeg";
 import { allocatePath } from "./ledger";
 import {
   buildKey,
-  inputDuration,
   setFlag,
   type Analysis,
   type Duck,

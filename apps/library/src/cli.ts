@@ -25,6 +25,7 @@ import {
   type EditCommand,
 } from "./curate";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
+import { inputDuration } from "./envelope";
 import { decodeMono } from "./ffmpeg";
 import {
   loadMatches,
@@ -39,15 +40,7 @@ import {
 import { buildGroups, clusterPartners, formatGroups } from "./groups";
 import { allocatePath, assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
-import {
-  TAG_KEYS,
-  inputDuration,
-  loadManifest,
-  saveManifest,
-  type Analysis,
-  type Manifest,
-  type Track,
-} from "./manifest";
+import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";

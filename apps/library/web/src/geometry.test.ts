@@ -1,6 +1,16 @@
 import { describe, expect, it } from "vitest";
 import type { Track } from "../../src/manifest";
-import { clampView, crisp, greyRegions, timeToX, trimsOf, xToTime, zoomAround, zoomBy } from "./geometry";
+import {
+  clampView,
+  crisp,
+  editsStale,
+  greyRegions,
+  timeToX,
+  trimsOf,
+  xToTime,
+  zoomAround,
+  zoomBy,
+} from "./geometry";
 
 describe("view geometry", () => {
   it("maps time to x and back", () => {
@@ -59,5 +69,25 @@ describe("crisp", () => {
     expect(crisp(10.2, 2)).toBe(10);
     expect(crisp(10.8, 2)).toBe(11);
     expect(crisp(10.2, 3)).toBe(10.5);
+  });
+});
+
+describe("editsStale", () => {
+  const base = {
+    analysis: {
+      inputStamp: "in:1:1",
+      trimKey: "k",
+      trim: { startSec: 0, endSec: 60 },
+      integratedLufs: -20,
+      truePeakDbtp: -3,
+      events: [],
+      fingerprint: "f",
+    },
+  };
+
+  it("flags edits made for another input", () => {
+    expect(editsStale({ ...base, edits: { inputStamp: "in:1:1", ducks: [], ignored: [] } })).toBe(false);
+    expect(editsStale({ ...base, edits: { inputStamp: "old:1:1", ducks: [], ignored: [] } })).toBe(true);
+    expect(editsStale(base)).toBe(false);
   });
 });

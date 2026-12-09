@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { DuckEnvelope, appliedEdits, effectiveTrim, splitDucks } from "./envelope";
+import { DuckEnvelope, appliedEdits, effectiveTrim, inputDuration, splitDucks } from "./envelope";
 import type { Duck, Edits } from "./manifest";
 
 const duck = (startSec: number, endSec: number, gainDb: number, eventId = "e"): Duck => ({
@@ -138,5 +138,16 @@ describe("appliedEdits", () => {
     expect(appliedEdits(undefined, "in:1:1")).toEqual({ stale: false });
     expect(appliedEdits(edits, "in:1:1")).toEqual({ edits, stale: false });
     expect(appliedEdits(edits, "in:2:2")).toEqual({ stale: true });
+  });
+});
+
+describe("inputDuration", () => {
+  it("reads the downloaded source's length only while the download is used", () => {
+    const info = { codec: "mp3", sampleRate: 44_100, channels: 2, bitRate: 96_000, durationSec: 60 };
+    const download = { file: "x", durationSec: 61, codec: "opus" };
+    expect(inputDuration({ info })).toBe(60);
+    expect(inputDuration({ info, download: { ...download, status: "used" } })).toBe(61);
+    expect(inputDuration({ info, download: { ...download, status: "length-mismatch" } })).toBe(60);
+    expect(inputDuration({ info, download: { ...download, status: "failed" } })).toBe(60);
   });
 });

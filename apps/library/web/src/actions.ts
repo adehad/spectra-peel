@@ -312,7 +312,25 @@ function skippedText(skipped: readonly SkippedChange[]): string {
   return names.length === 1 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names.at(-1) ?? ""}`;
 }
 
+const heldEdits = new Set<() => void>();
+
+/**
+ * Registers edits the UI holds back before sending, such as a burst of trim nudges. `undo` sends them first,
+ * so it undoes the latest edit and not the one before. Returns the function that unregisters `send`.
+ */
+export function holdEdits(send: () => void): () => void {
+  heldEdits.add(send);
+  return () => heldEdits.delete(send);
+}
+
+/** Sends every held edit and waits for every patch in flight. */
+async function settleEdits(): Promise<void> {
+  for (const send of heldEdits) send();
+  await Promise.all(chains.values());
+}
+
 export async function undo(): Promise<void> {
+  await settleEdits();
   try {
     const { rows, skipped } = await api.undo();
     applyRows(rows);

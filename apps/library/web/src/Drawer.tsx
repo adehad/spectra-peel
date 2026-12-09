@@ -1,11 +1,15 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import type { DroppedEdit } from "../../src/curate";
 import type { Track } from "../../src/manifest";
 import type { TrackRow } from "../../src/server/wire";
+import { EventPanel } from "./EventPanel";
 import { buildFacts, rowTitle } from "./format";
-import { clamp } from "./geometry";
+import { clamp, editsStale } from "./geometry";
+import { DroppedEdits, StaleEdits } from "./StaleEdits";
 import { StagesRow } from "./StagesRow";
 import { useLibrary } from "./store";
 import { TagFields } from "./TagFields";
+import { TrimFields, TrimHandles } from "./TrimControls";
 import { Waveform } from "./Waveform";
 
 const HEIGHT_KEY = "library.drawerHeight";
@@ -95,6 +99,9 @@ function BuildSummary({ track, row }: { track: Track; row: TrackRow }) {
 
 function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
   const [eventId, setEventId] = useState<string | null>(null);
+  const [dropped, setDropped] = useState<DroppedEdit[] | null>(null);
+  const stale = editsStale(track);
+  if (stale && dropped !== null) setDropped(null);
   const number = row.tags.track === undefined ? "" : `${String(row.tags.track.value).padStart(2, "0")} · `;
   return (
     <div className="editor">
@@ -105,8 +112,14 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
         </h2>
         <BuildSummary track={track} row={row} />
       </header>
-      <Waveform track={track} selected={eventId} onSelect={setEventId} />
+      <Waveform track={track} selected={eventId} onSelect={setEventId}>
+        {(view, duration) => <TrimHandles track={track} view={view} duration={duration} />}
+      </Waveform>
+      <StaleEdits track={track} onResolved={(list) => setDropped(list.length === 0 ? null : list)} />
+      {dropped !== null && <DroppedEdits dropped={dropped} onDismiss={() => setDropped(null)} />}
       <div className="editor-body">
+        <EventPanel track={track} eventId={eventId} />
+        <TrimFields track={track} />
         <StagesRow track={track} />
         <TagFields track={track} />
       </div>

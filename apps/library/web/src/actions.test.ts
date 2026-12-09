@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../src/manifest";
 import type { PatchReply, TrackRow } from "../../src/server/wire";
-import { commitDraft, confirmAndNext, setDraft } from "./actions";
+import { commitDraft, confirmAndNext, holdEdits, patchTrack, setDraft, undo } from "./actions";
 import { api } from "./api";
 import { draftKey, useLibrary } from "./store";
 
@@ -13,11 +13,13 @@ vi.mock("./api", async (importOriginal) => {
       ...actual.api,
       patch: vi.fn<typeof actual.api.patch>(),
       track: vi.fn<typeof actual.api.track>(),
+      undo: vi.fn<typeof actual.api.undo>(),
     },
   };
 });
 
 const patch = vi.mocked(api.patch);
+const undoCall = vi.mocked(api.undo);
 
 function track(genre: string, rev = 1): Track {
   return {
@@ -115,5 +117,25 @@ describe("commitDraft", () => {
       expect.objectContaining({ rev: 2, patch: { tags: { genre: "Madih" } } }),
     );
     expect(useLibrary.getState().drafts.size).toBe(0);
+  });
+});
+
+describe("undo", () => {
+  it("sends held edits and waits for them before undoing, so it undoes the latest edit", async () => {
+    load(track("Qasida"));
+    const order: string[] = [];
+    patch.mockImplementation((id, request): Promise<PatchReply> => {
+      order.push("patch");
+      const next = { ...track("Qasida"), id, rev: request.rev + 1 };
+      return Promise.resolve({ track: next, row: rowOf(next) });
+    });
+    undoCall.mockImplementation(() => {
+      order.push("undo");
+      return Promise.resolve({ rows: [], skipped: [] });
+    });
+    const release = holdEdits(() => void patchTrack("a", { edits: [{ kind: "trim-start", sec: 1 }] }));
+    await undo();
+    release();
+    expect(order).toEqual(["patch", "undo"]);
   });
 });
