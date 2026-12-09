@@ -1,4 +1,4 @@
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { LoudnessMeter, PeaksBuilder, Resampler, serializePeaks } from "@spectra-peel/engine";
 import { CHIME_RATE } from "./chime";
@@ -6,6 +6,7 @@ import { EVENT_WINDOW_SEC, findEvents } from "./events";
 import { PCM_RATE, streamPcm, type Trim } from "./ffmpeg";
 import { CoarseFingerprinter } from "./fingerprint";
 import type { Analysis } from "./manifest";
+import { renameReplacing } from "./replace";
 
 export interface AnalyseRequest {
   id: string;
@@ -31,7 +32,7 @@ async function writeAtomically(files: readonly (readonly [string, Uint8Array])[]
   const temps = files.map(([path]) => `${path}.${process.pid}.tmp`);
   try {
     for (const [i, [, bytes]] of files.entries()) await writeFile(temps[i] ?? "", bytes);
-    for (const [i, [path]] of files.entries()) await rename(temps[i] ?? "", path);
+    for (const [i, [path]] of files.entries()) await renameReplacing(temps[i] ?? "", path);
   } catch (error) {
     await Promise.all(temps.map((temp) => rm(temp, { force: true })));
     throw error;

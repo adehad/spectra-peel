@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
-import { access, mkdir, readdir, rename, rm, rmdir, stat } from "node:fs/promises";
+import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, join, relative as relativeTo, resolve, sep } from "node:path";
 import type { LoudnessResult } from "@spectra-peel/engine";
 import { analyseInput } from "./analyse";
@@ -19,6 +19,7 @@ import {
   type Track,
 } from "./manifest";
 import { safeFileName } from "./names";
+import { renameReplacing } from "./replace";
 import { writeTags } from "./tagger";
 
 export const LOUDNESS_TARGET = -16;
@@ -363,7 +364,7 @@ export async function buildTrack(
     const final = done.measured;
     const outputLufs = Number.isFinite(final.integrated) ? final.integrated : null;
     writeTags(part, vorbisTags(track, final.integrated), art);
-    await rename(part, output);
+    await renameReplacing(part, output);
     setFlag(track, "peak-over", done.over);
     track.result = {
       output: relative,

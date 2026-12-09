@@ -13,6 +13,7 @@
   "scripts": {
     "dev": "bun --filter @spectra-peel/web dev",
     "library": "bun apps/library/src/cli.ts",
+    "library:serve": "bun apps/library/src/server/serve.ts",
     "build": "bun --filter @spectra-peel/web build",
     "lint": "oxlint --type-aware --deny-warnings",
     "fmt": "oxfmt",
