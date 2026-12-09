@@ -159,13 +159,24 @@ select {
   color: var(--dim);
 }
 
-.notice {
+.dock {
   position: fixed;
   z-index: 10;
-  bottom: 12px;
-  left: 50%;
-  transform: translateX(-50%);
-  margin: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  pointer-events: none;
+}
+
+.dock > * {
+  pointer-events: auto;
+}
+
+.notice {
+  margin: 0 12px 12px;
   padding: 8px 14px;
   border: 1px solid var(--edge);
   border-radius: 8px;
@@ -864,7 +875,9 @@ input.time {
     z-index: 5;
     height: auto;
     border-top: 0;
+    padding-bottom: var(--dock-banners, 0px);
     scroll-padding-top: 56px;
+    scroll-padding-bottom: var(--dock-banners, 0px);
   }
 
   .strip.zoom {
@@ -875,4 +888,29 @@ input.time {
     gap: 6px;
     padding: 4px 8px;
   }
+}
+
+.banner.alert {
+  margin: 0;
+  border-radius: 0;
+  border-width: 0 0 1px;
+  border-color: var(--danger);
+  background: var(--error-bg);
+}
+
+.dock-banners {
+  align-self: stretch;
+}
+
+.dock .banner.alert {
+  border-width: 1px 0 0;
+}
+
+.conflict-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger);
+  font-size: 0.85rem;
 }

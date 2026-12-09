@@ -1,9 +1,13 @@
+import type { MouseEvent } from "react";
 import type { Field, Track } from "../../src/manifest";
 import { TAG_KINDS, TAG_LABELS, TAG_ORDER, type TagKey } from "../../src/server/wire";
-import { commitDraft, setDraft, tagInputId } from "./actions";
+import { commitDraft, discardDraft, setDraft, tagInputId } from "./actions";
 import { EstimatedDot } from "./EstimatedDot";
 import { cx } from "./format";
 import { draftKey, useLibrary } from "./store";
+
+/** Keeps focus in the field while the user resolves its conflict. */
+const keepFocus = (e: MouseEvent): void => e.preventDefault();
 
 interface TagFieldProps {
   id: string;
@@ -29,8 +33,21 @@ function TagField({ id, tagKey, field }: TagFieldProps) {
         inputMode={TAG_KINDS[tagKey] === "number" ? "numeric" : "text"}
         value={value}
         onChange={(e) => setDraft(id, tagKey, e.target.value)}
-        onBlur={() => void commitDraft(id, tagKey)}
+        onBlur={() => {
+          if (draft?.conflict !== true) void commitDraft(id, tagKey);
+        }}
       />
+      {draft?.conflict === true && (
+        <span className="conflict-note">
+          Changed elsewhere; yours is kept.
+          <button type="button" onMouseDown={keepFocus} onClick={() => void commitDraft(id, tagKey)}>
+            Re-apply
+          </button>
+          <button type="button" onMouseDown={keepFocus} onClick={() => discardDraft(id, tagKey)}>
+            Use theirs
+          </button>
+        </span>
+      )}
     </div>
   );
 }

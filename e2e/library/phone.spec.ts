@@ -157,3 +157,42 @@ test("on a landscape phone a marker stays tappable over a trim handle", async ({
   });
   expect(onTop).toBe(true);
 });
+
+test("on a landscape phone the offline banner shows over the editor and clear of the notice", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await page
+    .getByRole("navigation", { name: "Views" })
+    .getByRole("button", { name: /Library/ })
+    .tap();
+  await page.getByRole("button", { name: "Clicky", exact: true }).tap();
+  const editor = page.getByRole("region", { name: "Editor for Clicky" });
+  await expect(editor).toBeVisible();
+
+  await page.route("**/api/**", (route) => route.abort());
+  const field = editor.getByRole("textbox", { name: "Genre" });
+  await field.fill("Madih");
+  await field.press("Tab");
+  const banner = page.getByRole("alert").filter({ hasText: "unreachable" });
+  await expect(banner).toBeVisible();
+  await editor.getByRole("button", { name: "Back to the table" }).focus();
+  await page.keyboard.press("Control+z");
+  await expect(page.locator(".notice")).toHaveText(/unreachable/);
+  const onTop = await banner.evaluate((el) => {
+    const box = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+  });
+  expect(onTop).toBe(true);
+  const b = await banner.boundingBox();
+  const n = await page.locator(".notice").boundingBox();
+  if (b === null || n === null) throw new Error("banner or notice has no box");
+  expect(n.y + n.height <= b.y || b.y + b.height <= n.y).toBe(true);
+
+  await editor.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+  const last = await editor.locator(":scope > *").last().boundingBox();
+  const shown = await banner.boundingBox();
+  if (last === null || shown === null) throw new Error("editor content or banner has no box");
+  expect(last.y + last.height).toBeLessThanOrEqual(shown.y);
+  await page.unroute("**/api/**");
+});

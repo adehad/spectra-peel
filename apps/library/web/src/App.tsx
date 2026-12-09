@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import { needsReview } from "../../src/server/wire";
 import { errorText, focusOpened, loadAll, notify, setTab } from "./actions";
 import { BuildBanner } from "./BuildBanner";
+import { Banners, DockedBanners } from "./Banners";
 import { Drawer } from "./Drawer";
 import { connect } from "./events";
 import { useKeys } from "./keys";
@@ -58,12 +59,17 @@ export function App() {
         </nav>
         <BuildBanner />
       </header>
+      {!narrow && <Banners />}
       <main className="view">
         {!loaded && <p className="empty">Loading the library…</p>}
         {loaded && !(narrow && openId !== null) && <TracksView />}
         {loaded && openId !== null && <Drawer id={openId} fullScreen={narrow} />}
       </main>
-      <Notice />
+      {/* Fixed, so it stays over the full-screen editor, and stacked, so the notice never covers the banner. */}
+      <div className="dock">
+        <Notice />
+        {narrow && <DockedBanners />}
+      </div>
     </div>
   );
 }

@@ -1,5 +1,5 @@
 import { useCallback, useMemo } from "react";
-import type { BuildState, TrackRow } from "../../src/server/wire";
+import { needsReview, type BuildState, type TrackRow } from "../../src/server/wire";
 import { refreshView, setFilters } from "./actions";
 import { BulkBar } from "./BulkBar";
 import { dimmed, filtersActive, optionsOf } from "./filters";
@@ -65,6 +65,40 @@ function FilterBar({
   );
 }
 
+function ReviewDone() {
+  const rows = useLibrary((s) => s.rows);
+  const counts = useMemo(() => {
+    const kept = [...rows.values()].filter((r) => !r.excluded);
+    return {
+      confirmed: kept.filter((r) => !needsReview(r)).length,
+      handled: kept.reduce((n, r) => n + r.handledEvents, 0),
+      events: kept.reduce((n, r) => n + r.eventCount, 0),
+    };
+  }, [rows]);
+  return (
+    <div className="empty">
+      <p>
+        <strong>Review done.</strong>
+      </p>
+      <p>
+        {counts.confirmed} tracks confirmed. {counts.handled} of {counts.events} loud events handled; the rest
+        are left to the limiter.
+      </p>
+    </div>
+  );
+}
+
+function NoMatch() {
+  return (
+    <div className="empty">
+      <p>No tracks match.</p>
+      <button type="button" onClick={() => setFilters(NO_FILTERS)}>
+        Clear filters
+      </button>
+    </div>
+  );
+}
+
 export function TracksView() {
   const tab = useLibrary((s) => s.tab);
   const frozen = useLibrary((s) => s.frozen);
@@ -87,9 +121,13 @@ export function TracksView() {
           Refresh
         </button>
       </p>
-      <div className="table-wrap">
-        <Table ids={frozen} dim={dim} />
-      </div>
+      {frozen.length === 0 && filtersActive(filters) && <NoMatch />}
+      {frozen.length === 0 && !filtersActive(filters) && tab === "review" && <ReviewDone />}
+      {frozen.length > 0 && (
+        <div className="table-wrap">
+          <Table ids={frozen} dim={dim} />
+        </div>
+      )}
     </section>
   );
 }

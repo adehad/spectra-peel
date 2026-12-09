@@ -1,8 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Track } from "../../src/manifest";
 import type { PatchReply, TrackRow } from "../../src/server/wire";
-import { commitDraft, confirmAndNext, holdEdits, patchTrack, setDraft, undo } from "./actions";
-import { api } from "./api";
+import {
+  bulkEdit,
+  commitDraft,
+  confirmAndNext,
+  errorText,
+  holdEdits,
+  patchTrack,
+  setDraft,
+  undo,
+} from "./actions";
+import { ApiError, OfflineError, api } from "./api";
 import { draftKey, useLibrary } from "./store";
 
 vi.mock("./api", async (importOriginal) => {
@@ -12,6 +21,7 @@ vi.mock("./api", async (importOriginal) => {
     api: {
       ...actual.api,
       patch: vi.fn<typeof actual.api.patch>(),
+      bulk: vi.fn<typeof actual.api.bulk>(),
       track: vi.fn<typeof actual.api.track>(),
       undo: vi.fn<typeof actual.api.undo>(),
     },
@@ -19,6 +29,8 @@ vi.mock("./api", async (importOriginal) => {
 });
 
 const patch = vi.mocked(api.patch);
+const trackCall = vi.mocked(api.track);
+const bulkCall = vi.mocked(api.bulk);
 const undoCall = vi.mocked(api.undo);
 
 function track(genre: string, rev = 1): Track {
@@ -137,5 +149,56 @@ describe("undo", () => {
     await undo();
     release();
     expect(order).toEqual(["patch", "undo"]);
+  });
+});
+
+describe("patchTrack", () => {
+  it("says an edit was not saved when the server is unreachable", async () => {
+    load(track("Qasida"));
+    patch.mockRejectedValueOnce(new OfflineError("down"));
+    expect(await patchTrack("a", { edits: [{ kind: "trim-start", sec: 1 }] })).toEqual({
+      ok: false,
+      kind: "offline",
+      message: "Not saved: the server is unreachable",
+    });
+  });
+
+  it("says an edit was not saved when the track changed elsewhere, and shows the saved values", async () => {
+    load(track("Qasida"));
+    const saved = track("Burda", 2);
+    patch.mockRejectedValueOnce(new ApiError(409, { error: "stale" }));
+    trackCall.mockResolvedValueOnce({ track: saved, row: rowOf(saved) });
+    const outcome = await patchTrack("a", { edits: [{ kind: "trim-start", sec: 1 }] });
+    expect(outcome.ok ? "" : outcome.message).toMatch(/^Not saved: this track changed elsewhere/);
+    expect(useLibrary.getState().details.get("a")).toEqual(saved);
+  });
+});
+
+describe("bulkEdit", () => {
+  it("refreshes an open track it changed, whose own changed event this tab skips", async () => {
+    load(track("Qasida"));
+    const saved = { ...track("Madih", 2), tags: { genre: { value: "Madih", status: "confirmed" as const } } };
+    bulkCall.mockResolvedValueOnce({
+      fields: { genre: { changes: 1, skippedConfirmed: 0 } },
+      rows: [rowOf(saved)],
+    });
+    trackCall.mockResolvedValueOnce({ track: saved, row: rowOf(saved) });
+    await bulkEdit(["a"], "genre", "Madih", false, false);
+    expect(useLibrary.getState().details.get("a")?.tags.genre?.value).toBe("Madih");
+  });
+
+  it("leaves details alone on a dry run", async () => {
+    load(track("Qasida"));
+    bulkCall.mockResolvedValueOnce({ fields: { genre: { changes: 1, skippedConfirmed: 0 } }, rows: [] });
+    await bulkEdit(["a"], "genre", "Madih", false, true);
+    expect(trackCall).not.toHaveBeenCalled();
+  });
+});
+
+describe("errorText", () => {
+  it("explains a busy reply", () => {
+    expect(errorText(new ApiError(409, { error: "busy" }))).toBe(
+      "A build is running; try again when it finishes",
+    );
   });
 });

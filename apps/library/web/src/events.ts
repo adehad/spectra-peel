@@ -1,6 +1,6 @@
 import { isServerEvent, type JobKind, type ServerEvent } from "../../src/server/wire";
 import { api, onConnectivity, reportConnectivity, tabId } from "./api";
-import { errorText, loadAll, notify, refreshTrack } from "./actions";
+import { errorText, flushDrafts, loadAll, notify, refreshTrack } from "./actions";
 import { useLibrary } from "./store";
 
 export const RETRY_MS = 2000;
@@ -74,8 +74,24 @@ function handle(event: ServerEvent): void {
 }
 
 /**
+ * Reloads rows and every loaded track before sending unsaved values, so a value changed elsewhere while this
+ * tab was offline turns its draft into a conflict instead of being overwritten.
+ */
+async function resync(): Promise<void> {
+  try {
+    await loadAll();
+    await Promise.all([...useLibrary.getState().details.keys()].map((id) => refreshTrack(id)));
+  } catch (error) {
+    report(error);
+    return;
+  }
+  await flushDrafts();
+}
+
+/**
  * Streams server events into the store and tracks connectivity: while offline it asks `/api/health` every
- * `RETRY_MS` until it answers, and once back online it reloads the library. Returns a function that stops it.
+ * `RETRY_MS` until it answers, and once back online it reloads the library and sends unsaved values.
+ * Returns a function that stops it.
  */
 export function connect(): () => void {
   let source: EventSource | null = null;
@@ -117,7 +133,7 @@ export function connect(): () => void {
     }
     // The browser stops retrying a stream the server answered with an error.
     if (source?.readyState === EventSource.CLOSED) listen();
-    void loadAll().catch(report);
+    void resync();
   });
   listen();
 

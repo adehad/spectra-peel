@@ -20,8 +20,14 @@ export function notify(text: string): void {
   useLibrary.setState({ notice: text });
 }
 
+export const MANIFEST_CHANGED =
+  "The manifest was changed outside the app. Changes are not being saved. Restart the server to load it.";
+
 export function errorText(error: unknown): string {
   if (error instanceof OfflineError) return "The server is unreachable; retrying";
+  if (error instanceof ApiError && error.code === "manifest-changed") return MANIFEST_CHANGED;
+  if (error instanceof ApiError && error.code === "busy")
+    return "A build is running; try again when it finishes";
   return error instanceof Error ? error.message : String(error);
 }
 
@@ -173,25 +179,31 @@ export type PatchOutcome =
 
 const chains = new Map<string, Promise<unknown>>();
 
-/** Patches to one track run one after another, so each sends the rev the previous one returned. */
-export function patchTrack(id: string, patch: TrackPatch): Promise<PatchOutcome> {
+const STALE_MESSAGE = "Not saved: this track changed elsewhere, so it now shows the saved values";
+const OFFLINE_MESSAGE = "Not saved: the server is unreachable";
+
+/**
+ * Patches to one track run one after another, so each sends the rev the previous one returned. `stillValid`
+ * runs in turn, just before sending; when it says no, nothing is sent and the outcome is `stale`.
+ */
+export function patchTrack(id: string, patch: TrackPatch, stillValid?: () => boolean): Promise<PatchOutcome> {
   const run = async (): Promise<PatchOutcome> => {
     const rev = useLibrary.getState().rows.get(id)?.rev;
     if (rev === undefined) return { ok: false, kind: "error", message: `no track ${id}` };
+    if (stillValid !== undefined && !stillValid())
+      return { ok: false, kind: "stale", message: STALE_MESSAGE };
     try {
       const reply = await api.patch(id, { clientId: clientId(), rev, patch });
       applyDetail(reply);
       return reply.dropped === undefined ? { ok: true } : { ok: true, dropped: reply.dropped };
     } catch (error) {
-      if (error instanceof OfflineError) return { ok: false, kind: "offline", message: errorText(error) };
+      if (error instanceof OfflineError) return { ok: false, kind: "offline", message: OFFLINE_MESSAGE };
       if (error instanceof ApiError && error.code === "stale") {
         await refreshTrack(id).catch(() => undefined);
-        return {
-          ok: false,
-          kind: "stale",
-          message: "This track changed elsewhere; your values are kept to re-apply",
-        };
+        return { ok: false, kind: "stale", message: STALE_MESSAGE };
       }
+      if (error instanceof ApiError && error.code === "manifest-changed")
+        useLibrary.setState({ blocked: true });
       return { ok: false, kind: "error", message: errorText(error) };
     }
   };
@@ -229,6 +241,23 @@ export function setDraft(id: string, key: TagKey, text: string): void {
   });
 }
 
+/** Whether the saved value moved since typing began, for a draft not already in conflict. */
+function baseMoved(draft: Draft): boolean {
+  const current = useLibrary.getState().details.get(draft.id)?.tags[draft.key];
+  return !draft.conflict && (current?.value ?? null) !== draft.base;
+}
+
+/** Whether reconnecting would send this draft: it is not a conflict and it parses. */
+export function isSendable(draft: Draft): boolean {
+  if (draft.conflict) return false;
+  try {
+    parseTag(draft.key, draft.text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function markConflict(k: string): void {
   updateDrafts((drafts) => {
     const kept = drafts.get(k);
@@ -253,7 +282,7 @@ export async function commitDraft(id: string, key: TagKey): Promise<void> {
     return;
   }
   const current = useLibrary.getState().details.get(id)?.tags[key];
-  if (!draft.conflict && (current?.value ?? null) !== draft.base) {
+  if (baseMoved(draft)) {
     markConflict(k);
     notify(`${TAG_LABELS[key]} changed elsewhere; your value is kept to re-apply`);
     return;
@@ -266,7 +295,7 @@ export async function commitDraft(id: string, key: TagKey): Promise<void> {
     });
     return;
   }
-  const outcome = await patchTrack(id, { tags: { [key]: value } });
+  const outcome = await patchTrack(id, { tags: { [key]: value } }, () => !baseMoved(draft));
   if (outcome.ok) {
     updateDrafts((drafts) => {
       const kept = drafts.get(k);
@@ -381,4 +410,10 @@ export async function retryDownload(id: string): Promise<void> {
   } catch (error) {
     notify(errorText(error));
   }
+}
+
+export function discardDraft(id: string, key: TagKey): void {
+  updateDrafts((drafts) => {
+    drafts.delete(draftKey(id, key));
+  });
 }
