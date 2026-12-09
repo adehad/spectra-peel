@@ -3,7 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_STAGES, newManifest, type Track } from "./manifest";
-import { pruneStages, stageFile, stageKey } from "./stages";
+import {
+  applyStageSettings,
+  formatStages,
+  parseStageParams,
+  pruneStages,
+  stageFile,
+  stageKey,
+} from "./stages";
 import { removeTemp } from "./testing/temp";
 
 const dir = mkdtempSync(join(tmpdir(), "library-stages-"));
@@ -75,5 +82,53 @@ describe("pruneStages", () => {
 
   it("does nothing without a stages folder", async () => {
     expect(await pruneStages(newManifest(), join(dir, "none"))).toEqual([]);
+  });
+});
+
+describe("applyStageSettings", () => {
+  it("turns the leveller on with params and bumps rev once", () => {
+    const t = track("a");
+    expect(applyStageSettings(t, ["leveller=on", "rangeDb=4", "speed=slow"])).toBe(true);
+    expect(t.stages.leveller).toBe(true);
+    expect(t.stageParams).toEqual({ leveller: { rangeDb: 4, speed: "slow" } });
+    expect(t.rev).toBe(1);
+    expect(applyStageSettings(t, ["leveller=on", "rangeDb=4"])).toBe(false);
+    expect(t.rev).toBe(1);
+  });
+
+  it("rejects bad tokens without changing the track", () => {
+    const t = track("a");
+    expect(() => applyStageSettings(t, ["rangeDb=4"])).toThrow("must follow the stage it sets");
+    expect(() => applyStageSettings(t, ["leveller=maybe"])).toThrow("on or off");
+    expect(() => applyStageSettings(t, ["leveller=on", "rangeDb=20"])).toThrow("rangeDb");
+    expect(() => applyStageSettings(t, ["leveller=on", "speed=warp"])).toThrow("speed");
+    expect(() => applyStageSettings(t, ["leveller=on", "colour=red"])).toThrow("no parameter colour");
+    expect(() => applyStageSettings(t, ["denoise=on"])).toThrow("not available yet");
+    expect(t.stages.leveller).toBe(false);
+    expect(t.rev).toBe(0);
+  });
+
+  it("accepts turning an unavailable stage off", () => {
+    const t = track("a");
+    expect(applyStageSettings(t, ["denoise=off"])).toBe(false);
+  });
+});
+
+describe("parseStageParams", () => {
+  it("validates leveller params from JSON", () => {
+    expect(parseStageParams({ leveller: { rangeDb: 9, speed: "fast" } })).toEqual({
+      leveller: { rangeDb: 9, speed: "fast" },
+    });
+    expect(() => parseStageParams({ leveller: { rangeDb: "x" } })).toThrow("rangeDb");
+    expect(() => parseStageParams({ loudness: {} })).toThrow("loudness has no parameters");
+    expect(() => parseStageParams([])).toThrow("must be an object");
+  });
+});
+
+describe("formatStages", () => {
+  it("lists every stage with the leveller's params", () => {
+    expect(formatStages(track("a"))).toBe(
+      "chimeTrim on, loudness on, leveller off (range 6 dB, medium), denoise off, singerSplit off",
+    );
   });
 });

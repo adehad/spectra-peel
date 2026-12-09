@@ -42,7 +42,7 @@ import { allocatePath, assignPaths, setVersionLabel } from "./ledger";
 import { acquireLock, withLock } from "./lock";
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { scan } from "./scan";
-import { pruneStages } from "./stages";
+import { applyStageSettings, formatStages, pruneStages } from "./stages";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";
 import { withWorkers } from "./workers";
@@ -50,10 +50,11 @@ import { ensureYtDlp, updateYtDlp } from "./ytdlp";
 
 const USAGE =
   "commands: scan, download, meta [--force], template add, tags export|import|fold-titles, analyse, fingerprint, " +
-  "groups, build, drop, undrop, edit, label, show, status";
+  "groups, build, stages, drop, undrop, edit, label, show, status";
 const EDIT_USAGE =
   "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
   "ignore|unset <eventId> | reapply|discard";
+const STAGES_USAGE = "usage: stages set <id> <stage>=on|off [param=value ...]";
 
 const negative = process.argv.slice(2).find((arg) => /^-\.?\d/.test(arg));
 if (negative !== undefined) {
@@ -473,6 +474,15 @@ async function main(): Promise<void> {
       process.stdout.write(formatTrack(findTrack(await loadManifest(manifestPath), id)));
       return;
     }
+    case "stages": {
+      const [sub, id, ...tokens] = args;
+      if (sub !== "set" || id === undefined || tokens.length === 0) throw new Error(STAGES_USAGE);
+      return withManifest((m) => {
+        const track = findTrack(m, id);
+        const changed = applyStageSettings(track, tokens);
+        console.log(`${changed ? "updated" : "unchanged"} ${id}: ${formatStages(track)}`);
+      });
+    }
     case "status": {
       const m = await loadManifest(manifestPath);
       console.table({
@@ -483,6 +493,7 @@ async function main(): Promise<void> {
         analysed: count(m, (t) => t.analysis !== undefined),
         "with events": count(m, (t) => (t.analysis?.events.length ?? 0) > 0),
         edited: count(m, (t) => t.edits !== undefined),
+        "leveller on": count(m, (t) => t.stages.leveller),
         "edits-stale": count(m, (t) => t.flags.includes("edits-stale")),
         downloaded: count(m, (t) => t.download?.status === "used"),
         "length-mismatch": count(m, (t) => t.flags.includes("length-mismatch")),
