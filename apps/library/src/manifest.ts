@@ -77,6 +77,12 @@ export function levellerParams(track: Track): LevellerParams {
   return { ...LEVELLER_DEFAULTS, ...track.stageParams?.leveller };
 }
 
+export const DENOISE_DEFAULTS: DenoiseParams = { limitDb: 12 };
+
+export function denoiseParams(track: Track): DenoiseParams {
+  return { ...DENOISE_DEFAULTS, ...track.stageParams?.denoise };
+}
+
 export interface LevellerResult {
   key: string;
   /** Relative to the output root: float32 gains in dB, one per 100 ms on the output timeline. */

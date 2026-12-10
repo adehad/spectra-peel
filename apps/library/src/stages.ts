@@ -4,10 +4,13 @@ import { readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { MODELS, type ModelId } from "@spectra-peel/engine";
 import {
+  DENOISE_DEFAULTS,
   LEVELLER_DEFAULTS,
   bumpRev,
+  denoiseParams,
   levellerParams,
   setFlag,
+  type DenoiseParams,
   type LevellerParams,
   type LevellerSpeed,
   type Manifest,
@@ -15,6 +18,7 @@ import {
   type Stages,
   type Track,
 } from "./manifest";
+import { modelDirs, unavailableHint } from "./models";
 import type { OrtLoader, OrtNode } from "./ort";
 
 export const stagesRoot = (outDir: string): string => join(outDir, "stages");
@@ -82,7 +86,12 @@ export async function pruneStages(manifest: Manifest, outDir: string): Promise<s
 type StageName = keyof Stages;
 
 const STAGE_NAMES: readonly StageName[] = ["chimeTrim", "loudness", "leveller", "denoise", "singerSplit"];
-const AVAILABLE: ReadonlySet<StageName> = new Set<StageName>(["chimeTrim", "loudness", "leveller"]);
+const AVAILABLE: ReadonlySet<StageName> = new Set<StageName>([
+  "chimeTrim",
+  "loudness",
+  "leveller",
+  "denoise",
+]);
 export const RANGE_MAX_DB = 12;
 
 const isStageName = (name: string): name is StageName => STAGE_NAMES.some((n) => n === name);
@@ -106,6 +115,23 @@ function speed(value: unknown): LevellerSpeed {
 
 const levellerOf = (p: StageParams): LevellerParams => ({ ...LEVELLER_DEFAULTS, ...p.leveller });
 
+const LIMIT_MAX_DB = 60;
+
+const isNoLimit = (value: unknown): boolean => value === null || value === "none";
+
+function limitDb(value: unknown): number | null {
+  if (isNoLimit(value)) return null;
+  const n = typeof value === "string" ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > LIMIT_MAX_DB) {
+    throw new Error(
+      `limitDb must be none or a number above 0 and at most ${LIMIT_MAX_DB}, got ${String(value)}`,
+    );
+  }
+  return n;
+}
+
+const denoiseOf = (p: StageParams): DenoiseParams => ({ ...DENOISE_DEFAULTS, ...p.denoise });
+
 type ParamSetter = (params: StageParams, value: unknown) => void;
 
 const PARAMS: Partial<Record<StageName, Record<string, ParamSetter>>> = {
@@ -115,6 +141,11 @@ const PARAMS: Partial<Record<StageName, Record<string, ParamSetter>>> = {
     },
     speed: (p, v) => {
       p.leveller = { ...levellerOf(p), speed: speed(v) };
+    },
+  },
+  denoise: {
+    limitDb: (p, v) => {
+      p.denoise = { ...denoiseOf(p), limitDb: limitDb(v) };
     },
   },
 };
@@ -178,11 +209,12 @@ export function parseStageParams(value: unknown): StageParams {
 export function formatStages(track: Track): string {
   const on = (name: StageName): string => (track.stages[name] ? "on" : "off");
   const l = levellerParams(track);
+  const d = denoiseParams(track);
   return [
     `chimeTrim ${on("chimeTrim")}`,
     `loudness ${on("loudness")}`,
     `leveller ${on("leveller")} (range ${l.rangeDb} dB, ${l.speed})`,
-    `denoise ${on("denoise")}`,
+    `denoise ${on("denoise")} (${d.limitDb === null ? "no limit" : `limit ${d.limitDb} dB`})`,
     `singerSplit ${on("singerSplit")}`,
   ].join(", ");
 }
@@ -258,23 +290,43 @@ const failedUnder = (track: Track, stage: AudioStage, key: string): string | und
   return prior?.key === key ? prior.error : undefined;
 };
 
+const resultUnder = (track: Track, stage: AudioStage, key: string): boolean => {
+  const prior = track.stageResults?.[stage.name];
+  return prior?.key === key && prior.error === undefined;
+};
+
 /**
  * The effective input's key as the recorded stage results stand: a stage that failed under its chained key
- * passes its input's key on, as `effectiveInput` does. Null when no audio stage is on.
+ * passes its input's key on, as `effectiveInput` does, and so does one in `unavailable` with no result under
+ * its key. Null when no audio stage is on.
  */
 export function resolvedStageKey(
   track: Track,
   inputStamp: string,
   stages: readonly AudioStage[],
+  unavailable: ReadonlySet<AudioStageName> = new Set(),
 ): string | null {
   let key: string | null = null;
   for (const stage of stages) {
     if (!stage.enabled(track)) continue;
     const prev: string = key ?? inputStamp;
     const next = keyFor(stage, track, prev);
-    key = failedUnder(track, stage, next) === undefined ? next : prev;
+    const skipped =
+      failedUnder(track, stage, next) !== undefined ||
+      (unavailable.has(stage.name) && !resultUnder(track, stage, next));
+    key = skipped ? prev : next;
   }
   return key;
+}
+
+/** The stages whose models cannot run here, so `effectiveInput` passes over them without recording anything. */
+export async function unavailableStages(
+  stages: readonly AudioStage[],
+  outDir: string,
+): Promise<Set<AudioStageName>> {
+  const dirs = modelDirs(outDir);
+  const hints = await Promise.all(stages.map((stage) => unavailableHint(stage.models, dirs)));
+  return new Set(stages.filter((_, i) => hints[i] !== undefined).map((stage) => stage.name));
 }
 
 /**
@@ -292,7 +344,7 @@ export class ModelLane {
 }
 
 /**
- * Whether `effectiveInput` would run a stage on `input`: an enabled stage with neither an output nor a failure
+ * Whether `effectiveInput` would try a stage on `input`: an enabled stage with neither an output nor a failure
  * recorded under its chained key. A caller that runs stages in a lane of its own skips the lane when not.
  */
 export async function stageRunNeeded(
@@ -365,7 +417,8 @@ const UNAVAILABLE = "onnxruntime-node has no build for this platform";
 /**
  * The output of the last enabled audio stage, running any whose output is missing or stale. A stage
  * that fails, or cannot run on this platform, is skipped and its input passes on. Either is recorded as a
- * failure under its key and not retried under that key unless `force` is set.
+ * failure under its key and not retried under that key unless `force` is set. A stage whose model is not
+ * here yet is skipped without recording anything, so it runs once the model is added.
  */
 export async function effectiveInput(track: Track, input: StageInput, ctx: ChainContext): Promise<StageStep> {
   setFlag(track, "stage-failed", false);
@@ -386,13 +439,19 @@ export async function effectiveInput(track: Track, input: StageInput, ctx: Chain
         if (cached !== undefined) {
           step = cached;
         } else {
-          ort ??= await ctx.ort();
-          if (ort === null) {
-            stage.failed(track, key, UNAVAILABLE, 0);
+          const missing = await unavailableHint(stage.models, modelDirs(ctx.outDir));
+          if (missing !== undefined) {
             setFlag(track, "stages-unavailable", true);
-            ctx.log(`${track.id}: ${stage.name} is skipped: ${UNAVAILABLE}`);
+            ctx.log(`${track.id}: ${stage.name} is skipped: ${missing}`);
           } else {
-            step = await runStage(stage, track, key, { ...step, durationSec: input.durationSec }, ort, ctx);
+            ort ??= await ctx.ort();
+            if (ort === null) {
+              stage.failed(track, key, UNAVAILABLE, 0);
+              setFlag(track, "stages-unavailable", true);
+              ctx.log(`${track.id}: ${stage.name} is skipped: ${UNAVAILABLE}`);
+            } else {
+              step = await runStage(stage, track, key, { ...step, durationSec: input.durationSec }, ort, ctx);
+            }
           }
         }
       }

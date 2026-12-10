@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { MODELS } from "@spectra-peel/engine";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FFMPEG } from "./bins";
 import {
@@ -35,6 +36,7 @@ import { DuckEnvelope } from "./envelope";
 import { decodeMono, encodeOpus, measureLoudness, probe } from "./ffmpeg";
 import { LEVELLER_VERSION, LevellerGain } from "./leveller";
 import { DEFAULT_STAGES, LEVELLER_DEFAULTS, newManifest, type Manifest, type Track } from "./manifest";
+import { modelDirs } from "./models";
 import { initialTrack } from "./scan";
 import { pruneStages } from "./stages";
 import { halvingStage } from "./testing/stages";
@@ -734,7 +736,7 @@ describe("leveller in the build", () => {
   it("keys on the leveller's version and parameters only while it is on", async () => {
     const track = await levelTrackOf();
     const analysis = await analyseTrack(track, isolated("out-level-part"), noTemplates);
-    const keyCtx = { paths, templates: noTemplates };
+    const keyCtx = { paths, templates: noTemplates, unavailable: new Set<never>() };
     expect(levellerKeyPart(track, analysis, keyCtx)).toEqual({
       version: LEVELLER_VERSION,
       ...LEVELLER_DEFAULTS,
@@ -827,6 +829,44 @@ describe("audio stages in the build", () => {
         ort: () => Promise.resolve(null),
       }),
     ).toBe("unchanged");
+  });
+
+  it("builds without a stage whose model is missing, records no failure, and runs it once the model is added", async () => {
+    const p = isolated("out-stage-no-model");
+    const track = await duckTrack();
+    track.stages.denoise = true;
+    const lines: string[] = [];
+    const { stage, runs } = halvingStage(false, { models: ["htdemucs-stems"] });
+    const staged = {
+      ...ctx(newManifest([track]), p),
+      stages: [stage],
+      log: (line: string) => lines.push(line),
+    };
+    expect(await buildTrack(track, staged)).toBe("built");
+    expect(track.stageResults).toBeUndefined();
+    expect(track.flags).toContain("stages-unavailable");
+    expect(stageFailures(track, staged)).toEqual([]);
+    expect(lines).toContain(
+      `${track.id}: denoise is skipped: htdemucs-stems is not hosted. Run: library models add htdemucs-stems <file>`,
+    );
+    const raw = await rmsDb(fileFor(p, track), 1, 2.5);
+    expect(await buildTrack(track, staged)).toBe("unchanged");
+    expect(await buildKeyFor(track, staged, await analyseTrack(track, p, noTemplates))).toBe(
+      track.result?.key,
+    );
+
+    // Only the file's presence is checked before the stage runs, and this stage never loads it.
+    const { cache } = modelDirs(p.out);
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, `${MODELS["htdemucs-stems"].sha256}.onnx`), "");
+    expect(await buildKeyFor(track, staged, await analyseTrack(track, p, noTemplates))).not.toBe(
+      track.result?.key,
+    );
+    expect(await buildTrack(track, staged)).toBe("built");
+    expect(runs()).toBe(1);
+    expect(track.flags).not.toContain("stages-unavailable");
+    expect(track.stageResults?.denoise?.file).toMatch(/\.flac$/);
+    expect(raw - (await rmsDb(fileFor(p, track), 1, 2.5))).toBeCloseTo(6, 0);
   });
 
   it("builds from a failed stage's output once `stages run --force` reruns it", async () => {

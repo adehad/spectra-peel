@@ -115,14 +115,14 @@ describe("applyStageSettings", () => {
     expect(() => applyStageSettings(t, ["leveller=on", "rangeDb=20"])).toThrow("rangeDb");
     expect(() => applyStageSettings(t, ["leveller=on", "speed=warp"])).toThrow("speed");
     expect(() => applyStageSettings(t, ["leveller=on", "colour=red"])).toThrow("no parameter colour");
-    expect(() => applyStageSettings(t, ["denoise=on"])).toThrow("not available yet");
+    expect(() => applyStageSettings(t, ["singerSplit=on"])).toThrow("not available yet");
     expect(t.stages.leveller).toBe(false);
     expect(t.rev).toBe(0);
   });
 
   it("accepts turning an unavailable stage off", () => {
     const t = track("a");
-    expect(applyStageSettings(t, ["denoise=off"])).toBe(false);
+    expect(applyStageSettings(t, ["singerSplit=off"])).toBe(false);
   });
 });
 
@@ -141,7 +141,20 @@ describe("parseStageParams", () => {
 describe("formatStages", () => {
   it("lists every stage with the leveller's params", () => {
     expect(formatStages(track("a"))).toBe(
-      "chimeTrim on, loudness on, leveller off (range 6 dB, medium), denoise off, singerSplit off",
+      "chimeTrim on, loudness on, leveller off (range 6 dB, medium), denoise off (limit 12 dB), singerSplit off",
     );
+  });
+});
+
+describe("denoise settings", () => {
+  it("turns denoise on with a limit, or none", () => {
+    const t = track("dn");
+    applyStageSettings(t, ["denoise=on", "limitDb=6"]);
+    expect(t.stageParams).toEqual({ denoise: { limitDb: 6 } });
+    applyStageSettings(t, ["denoise=on", "limitDb=none"]);
+    expect(t.stageParams).toEqual({ denoise: { limitDb: null } });
+    expect(formatStages(t)).toContain("denoise on (no limit)");
+    expect(parseStageParams({ denoise: { limitDb: null } })).toEqual({ denoise: { limitDb: null } });
+    expect(() => applyStageSettings(t, ["denoise=on", "limitDb=-3"])).toThrow("limitDb");
   });
 });

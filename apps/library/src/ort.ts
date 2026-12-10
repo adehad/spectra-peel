@@ -30,5 +30,13 @@ export async function createNodeSession(
   dirs: ModelDirs,
 ): Promise<InferenceSession> {
   const file = await ensureModel(id, dirs);
-  return ort.InferenceSession.create(file, { executionProviders: ["cpu"], intraOpNumThreads: ortThreads() });
+  return ort.InferenceSession.create(file, {
+    executionProviders: ["cpu"],
+    intraOpNumThreads: ortThreads(),
+    // Errors only: at the default level every session prints its graph optimiser's warnings to stderr.
+    logSeverityLevel: 3,
+    // With its memory pattern on, ORT's CPU arena holds about 4.9 GB for one HT-Demucs segment instead of
+    // 2.6 GB, at the same speed.
+    enableMemPattern: id !== "htdemucs-stems",
+  });
 }

@@ -27,7 +27,7 @@ export type ModelSpecs = Readonly<Record<string, ModelSpec>>;
 export const isModelId = (value: string): value is ModelId => MODEL_IDS.some((id) => id === value);
 
 export const STAGE_MODELS: { denoise: readonly ModelId[]; singerSplit: readonly ModelId[] } = {
-  denoise: ["dfn3-stream"],
+  denoise: ["htdemucs-stems", "dfn3-stream"],
   singerSplit: SPEAKER_MODELS,
 };
 
@@ -76,6 +76,21 @@ async function install(bytes: Uint8Array, target: string, spec: ModelSpec, from:
   }
 }
 
+const notHostedHint = (id: string): string => `${id} is not hosted. Run: library models add ${id} <file>`;
+
+/**
+ * Why `ids` cannot run here, or undefined when they can: a model that is not hosted and not in the cache
+ * waits for `library models add`. Checks presence only, not the hash.
+ */
+export async function unavailableHint(ids: readonly ModelId[], dirs: ModelDirs): Promise<string | undefined> {
+  for (const id of ids) {
+    const spec = MODELS[id];
+    if (spec.url === null && !(await exists(join(dirs.cache, `${spec.sha256}.onnx`))))
+      return notHostedHint(id);
+  }
+  return undefined;
+}
+
 /** The verified model file, from the cache, the bundled copy or its URL. */
 export async function ensureModel(id: string, dirs: ModelDirs, specs: ModelSpecs = MODELS): Promise<string> {
   const spec = specOf(id, specs);
@@ -88,7 +103,7 @@ export async function ensureModel(id: string, dirs: ModelDirs, specs: ModelSpecs
     }
     await rm(target, { force: true });
   }
-  if (spec.url === null) throw new Error(`${id} is not hosted. Run: library models add ${id} <file>`);
+  if (spec.url === null) throw new Error(notHostedHint(id));
   if (spec.bundled) {
     const source = join(dirs.bundled, basename(spec.url));
     await install(new Uint8Array(await readFile(source)), target, spec, source);

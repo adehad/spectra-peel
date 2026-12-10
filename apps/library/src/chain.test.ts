@@ -1,17 +1,20 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
 import { pcmBlocks } from "./ffmpeg";
+import { MODELS } from "@spectra-peel/engine";
 import { DEFAULT_STAGES, type Track } from "./manifest";
+import { modelDirs } from "./models";
 import { loadOrt } from "./ort";
 import {
   chainFailures,
   effectiveInput,
   resolvedStageKey,
   stageRunNeeded,
+  unavailableStages,
   type AudioStage,
   type ChainContext,
   type StageInput,
@@ -141,6 +144,32 @@ describe.skipIf(ort === null)("effectiveInput", () => {
     expect(t.flags).not.toContain("stage-failed");
     expect(loads).toBe(1);
     expect(runs()).toBe(0);
+  });
+
+  it("skips a stage whose model is not here without recording it, and runs it once the model is added", async () => {
+    const outDir = join(dir, "out-missing-model");
+    const { stage, runs } = halvingStage(false, { models: ["htdemucs-stems"] });
+    const t = track("m");
+    const lines: string[] = [];
+    const ctx = chain(stage, { outDir, log: (line) => lines.push(line) });
+    const step = await effectiveInput(t, source(), ctx);
+    expect(step).toEqual({ file: input, key: "in:1:1" });
+    expect(t.stageResults).toBeUndefined();
+    expect(t.flags).toContain("stages-unavailable");
+    expect(t.flags).not.toContain("stage-failed");
+    expect(lines).toEqual([
+      "m: denoise is skipped: htdemucs-stems is not hosted. Run: library models add htdemucs-stems <file>",
+    ]);
+    expect(resolvedStageKey(t, "in:1:1", [stage], await unavailableStages([stage], outDir))).toBe("in:1:1");
+    // Only the file's presence is checked before the stage runs, and this stage never loads it.
+    const { cache } = modelDirs(outDir);
+    mkdirSync(cache, { recursive: true });
+    writeFileSync(join(cache, `${MODELS["htdemucs-stems"].sha256}.onnx`), "");
+    const ran = await effectiveInput(t, source(), ctx);
+    expect(runs()).toBe(1);
+    expect(ran.file).not.toBe(input);
+    expect(t.flags).not.toContain("stages-unavailable");
+    expect(resolvedStageKey(t, "in:1:1", [stage], await unavailableStages([stage], outDir))).toBe(ran.key);
   });
 
   it("runs model stages one track at a time", async () => {

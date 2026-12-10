@@ -1,4 +1,5 @@
-import { DEMUCS, FAST_STEMS, SPECIALISTS, type ModelId, type SeparationModel } from "@spectra-peel/engine";
+import { DEMUCS, FAST_STEMS, SPECIALISTS, type ModelId } from "@spectra-peel/engine";
+import { OrtDemucs } from "@spectra-peel/ort-models";
 import * as ort from "onnxruntime-web/jspi";
 import { z } from "zod";
 import { LayerBlocks } from "../audio/layer-blocks";
@@ -12,30 +13,6 @@ import { createSession } from "./ort-session";
 import type { SeparateMessage, SeparateRequest } from "./protocol";
 
 const post = (m: SeparateMessage) => postMessage(m);
-
-/** Runs an HT-Demucs graph and keeps the `keep` sources of its four, in that order. */
-class OrtDemucs implements SeparationModel {
-  private readonly session: ort.InferenceSession;
-  private readonly keep: readonly number[];
-
-  constructor(session: ort.InferenceSession, keep: readonly number[]) {
-    this.session = session;
-    this.keep = keep;
-  }
-
-  async run(mix: Float32Array): Promise<Float32Array> {
-    const out = await this.session.run({ mix: new ort.Tensor("float32", mix, [1, 2, DEMUCS.segment]) });
-    const stems = out["stems"];
-    const data = await stems?.getData();
-    stems?.dispose();
-    if (!(data instanceof Float32Array)) throw new Error("model has no float32 'stems' output");
-    if (this.keep.length === DEMUCS.sources.length) return data;
-    const n = 2 * DEMUCS.segment;
-    const picked = new Float32Array(this.keep.length * n);
-    for (const [j, s] of this.keep.entries()) picked.set(data.subarray(s * n, (s + 1) * n), j * n);
-    return picked;
-  }
-}
 
 interface Pass {
   model: ModelId;
@@ -104,7 +81,7 @@ async function separate(req: SeparateRequest): Promise<{ device: string; realTim
     const restTiles = everyStem ? new TileWriter(dir, rest.id, project.source.sampleRate) : null;
     try {
       const model: PassModel = {
-        model: new OrtDemucs(created.session, pass.keep),
+        model: new OrtDemucs(ort, created.session, pass.keep),
         sampleRate: DEMUCS.sampleRate,
         segment: DEMUCS.segment,
         overlap: DEMUCS.overlap,

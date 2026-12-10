@@ -4,6 +4,7 @@ import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative as relativeTo, resolve, sep } from "node:path";
 import { PeaksBuilder, type LoudnessResult } from "@spectra-peel/engine";
 import { analyseInput, saveOutputPeaks } from "./analyse";
+import { AUDIO_STAGES } from "./audiostages";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
 import { DuckEnvelope, appliedEdits, effectiveTrim, inputDuration, splitDucks } from "./envelope";
 import {
@@ -37,6 +38,7 @@ import {
   effectiveInput,
   resolvedStageKey,
   stageRunNeeded,
+  unavailableStages,
   type AudioStage,
   type AudioStageName,
   type ChainContext,
@@ -309,7 +311,7 @@ export async function analyseTrack(
 export type KeyContext = Pick<BuildContext, "paths" | "templates" | "stages">;
 
 /** The audio stages a context runs: its own, else the default. */
-const stagesOf = (ctx: Pick<BuildContext, "stages">): readonly AudioStage[] => ctx.stages ?? [];
+const stagesOf = (ctx: Pick<BuildContext, "stages">): readonly AudioStage[] => ctx.stages ?? AUDIO_STAGES;
 
 /** Whether any audio stage is on for this track, so a caller runs its `stages` job before its build. */
 export const audioStagesOn = (track: Track, ctx: Pick<BuildContext, "stages"> = {}): boolean =>
@@ -337,8 +339,13 @@ export function stageFailures(track: Track, ctx: Pick<BuildContext, "stages"> = 
   );
 }
 
+/** A key context with the audio stages whose models are not here, which the build passes over. */
+export interface KeyPartContext extends KeyContext {
+  unavailable: ReadonlySet<AudioStageName>;
+}
+
 /** One processing stage's part of the build key; `undefined` when the stage is off, so it adds nothing. */
-export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyContext) => unknown;
+export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyPartContext) => unknown;
 
 /**
  * Every stage that changes the output adds its part here. This is a static list, not a registration at
@@ -348,11 +355,12 @@ export const levellerKeyPart: StageKeyPart = (track) =>
   track.stages.leveller ? { version: LEVELLER_VERSION, ...levellerParams(track) } : undefined;
 
 const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = {
-  input: (track, analysis, ctx) => resolvedStageKey(track, analysis.inputStamp, stagesOf(ctx)) ?? undefined,
+  input: (track, analysis, ctx) =>
+    resolvedStageKey(track, analysis.inputStamp, stagesOf(ctx), ctx.unavailable) ?? undefined,
   leveller: levellerKeyPart,
 };
 
-function stageKeyParts(track: Track, analysis: Analysis, ctx: KeyContext): Record<string, unknown> {
+function stageKeyParts(track: Track, analysis: Analysis, ctx: KeyPartContext): Record<string, unknown> {
   const parts: Record<string, unknown> = {};
   for (const [stage, part] of Object.entries(STAGE_KEY_PARTS)) {
     const value = part(track, analysis, ctx);
@@ -398,7 +406,10 @@ export async function buildKeyFor(track: Track, ctx: KeyContext, analysis: Analy
     stamps,
     analysis.inputStamp,
     applied,
-    stageKeyParts(track, analysis, ctx),
+    stageKeyParts(track, analysis, {
+      ...ctx,
+      unavailable: await unavailableStages(stagesOf(ctx), paths.out),
+    }),
   );
 }
 

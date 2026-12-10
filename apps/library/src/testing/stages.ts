@@ -1,5 +1,6 @@
 import { access, mkdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import type { ModelId } from "@spectra-peel/engine";
 import { PCM_RATE, PcmSink, pcmBlocks } from "../ffmpeg";
 import { stageFile, type AudioStage, type StageStep } from "../stages";
 
@@ -20,8 +21,13 @@ export interface HalvingStage {
   setFailing: (failing: boolean) => void;
 }
 
+export interface HalvingOptions {
+  /** Models the stage declares; none by default, so it runs anywhere onnxruntime-node loads. */
+  models?: readonly ModelId[];
+}
+
 /** Halves the audio under the name "denoise"; `fail` makes every run throw. */
-export function halvingStage(fail = false): HalvingStage {
+export function halvingStage(fail = false, options: HalvingOptions = {}): HalvingStage {
   let failing = fail;
   let runs = 0;
   let active = 0;
@@ -29,7 +35,7 @@ export function halvingStage(fail = false): HalvingStage {
   const stage: AudioStage = {
     name: "denoise",
     version: 1,
-    models: [],
+    models: options.models ?? [],
     flags: [],
     enabled: (track) => track.stages.denoise,
     params: (track) => ({ limitDb: track.stageParams?.denoise?.limitDb ?? null }),
