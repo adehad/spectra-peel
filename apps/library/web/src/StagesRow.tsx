@@ -5,7 +5,10 @@ import { STAGE_PANELS } from "./extensions";
 import { cx } from "./format";
 import { useLibrary } from "./store";
 
-/** One toggle per `STAGE_ROWS` entry; the server's `summary.stages` says which can run here. */
+/**
+ * One toggle per `STAGE_ROWS` entry; the server's `summary.stages` says which can run here. A stage that
+ * cannot run stays switchable while it is on, so it can be turned off.
+ */
 export function StagesRow({ track }: { track: Track }) {
   const statuses = useLibrary((s) => s.summary.stages);
   return (
@@ -17,11 +20,11 @@ export function StagesRow({ track }: { track: Track }) {
         const { live, hint } = statuses[stage.key];
         return (
           <div key={stage.key} className="stage">
-            <label className={cx("inline", !live && "disabled")}>
+            <label className={cx("inline", !live && !on && "disabled")}>
               <input
                 type="checkbox"
                 checked={on}
-                disabled={!live}
+                disabled={!live && !on}
                 onChange={(e) =>
                   void patchTrack(track.id, { stages: { [stage.key]: e.target.checked } }).then(reportOutcome)
                 }

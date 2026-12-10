@@ -148,5 +148,8 @@ export async function fetchPeaks(id: string, which: "input" | "out"): Promise<Pe
 }
 
 export const inputUrl = (id: string): string => `/audio/input/${seg(id)}`;
+/** `version` names the stage output, so a rerun is not served from the browser's cache. */
+export const stageUrl = (id: string, version: string): string =>
+  `/audio/stage/${seg(id)}?part=effective&v=${encodeURIComponent(version)}`;
 export const outputUrl = (id: string, key: string): string =>
   `/audio/out/${seg(id)}?v=${encodeURIComponent(key)}`;

@@ -6,6 +6,7 @@ import { useLibrary } from "./store";
 const JOB_LABELS: Readonly<Record<JobKind, string>> = {
   build: "Building",
   download: "Downloading",
+  stages: "Running stages",
 };
 
 /** The running job's progress, or else what a rebuild would do and the button that starts it. */

@@ -116,6 +116,7 @@ export class Deck {
       s.el.preload = "auto";
     }
     this.active = key;
+    this.emit();
     return source;
   }
 

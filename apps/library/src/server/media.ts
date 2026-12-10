@@ -29,7 +29,7 @@ const AUDIO_TYPES: Readonly<Record<string, string>> = {
   ".wav": "audio/wav",
 };
 
-const audioType = (path: string): string =>
+export const audioType = (path: string): string =>
   AUDIO_TYPES[extname(path).toLowerCase()] ?? "application/octet-stream";
 
 export interface ByteRange {

@@ -5,7 +5,7 @@
 import type { DroppedEdit, EditCommand } from "../curate";
 import { appliedEdits, effectiveTrim } from "../envelope";
 import type { StageParams, Stages, Tags, Track } from "../manifest";
-import type { StageOptions } from "../stage-view";
+import { isAudioStageName, type AudioStageName, type StageOptions } from "../stage-view";
 
 export const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -74,6 +74,8 @@ export interface TrackRow {
   handledEvents: number;
   /** The 64 px cover thumbnail. */
   coverUrl: string;
+  /** Audio stages that are on with a result made under other settings or another input; absent when none. */
+  outdatedStages?: AudioStageName[];
 }
 
 export interface Summary {
@@ -233,7 +235,7 @@ export interface PatchReply extends TrackDetail {
 export const errorCode = (body: unknown): string | undefined =>
   isRecord(body) && typeof body["error"] === "string" ? body["error"] : undefined;
 
-export type JobKind = "build" | "download";
+export type JobKind = "build" | "download" | "stages";
 
 export interface JobStatus {
   kind: JobKind;
@@ -242,7 +244,7 @@ export interface JobStatus {
   failures: number;
 }
 
-export type TrackOutcome = "built" | "unchanged" | "downloaded" | "failed";
+export type TrackOutcome = "built" | "unchanged" | "downloaded" | "staged" | "failed";
 
 export type ServerEvent =
   | { type: "hello"; blocked: boolean; job: JobStatus | null }
@@ -261,12 +263,24 @@ export type ServerEvent =
   | { type: "log"; message: string }
   /** `paths` are old outputs under the library folder; `stages` are stage files no track uses. */
   | { type: "pruned"; paths: string[]; stages: string[] }
-  | { type: "job-done"; kind: JobKind; failures: number };
+  | { type: "job-done"; kind: JobKind; failures: number }
+  | {
+      type: "stage-progress";
+      id: string;
+      stage: AudioStageName;
+      fraction: number;
+      etaSeconds: number | null;
+    };
 
-const isJobKind = (value: unknown): value is JobKind => value === "build" || value === "download";
+const isJobKind = (value: unknown): value is JobKind =>
+  value === "build" || value === "download" || value === "stages";
 
 const isTrackOutcome = (value: unknown): value is TrackOutcome =>
-  value === "built" || value === "unchanged" || value === "downloaded" || value === "failed";
+  value === "built" ||
+  value === "unchanged" ||
+  value === "downloaded" ||
+  value === "staged" ||
+  value === "failed";
 
 const isTextList = (value: unknown): boolean =>
   Array.isArray(value) && value.every((item: unknown) => typeof item === "string");
@@ -308,6 +322,13 @@ export function isServerEvent(value: unknown): value is ServerEvent {
       return isTextList(value["paths"]) && isTextList(value["stages"]);
     case "job-done":
       return isJobKind(value["kind"]) && typeof value["failures"] === "number";
+    case "stage-progress":
+      return (
+        typeof value["id"] === "string" &&
+        isAudioStageName(value["stage"]) &&
+        typeof value["fraction"] === "number" &&
+        (value["etaSeconds"] === null || typeof value["etaSeconds"] === "number")
+      );
     default:
       return false;
   }

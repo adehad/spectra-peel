@@ -31,6 +31,7 @@ import {
   type Track,
 } from "./manifest";
 import { safeFileName } from "./names";
+import type { AudioStageName } from "./stage-view";
 import { loadOrt, type OrtLoader } from "./ort";
 import { renameReplacing } from "./replace";
 import {
@@ -40,7 +41,6 @@ import {
   stageRunNeeded,
   unavailableStages,
   type AudioStage,
-  type AudioStageName,
   type ChainContext,
   type StageProgress,
   type StageStep,

@@ -193,6 +193,7 @@ test("on a landscape phone the offline banner shows over the editor and clear of
   const last = await editor.locator(":scope > *").last().boundingBox();
   const shown = await banner.boundingBox();
   if (last === null || shown === null) throw new Error("editor content or banner has no box");
-  expect(last.y + last.height).toBeLessThanOrEqual(shown.y);
+  // scrollHeight and scrollTop are whole pixels, so content of fractional height stops short by under one.
+  expect(last.y + last.height).toBeLessThan(shown.y + 1);
   await page.unroute("**/api/**");
 });

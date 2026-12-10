@@ -1,6 +1,6 @@
 import type { Stages } from "../../../src/manifest";
 import { STAGE_ROWS } from "../../../src/server/wire";
-import { paramChoices, paramValue } from "../../../src/stage-view";
+import { isAudioStageName, paramChoices, paramValue, stageState } from "../../../src/stage-view";
 import { reportOutcome, setStageParam } from "../actions";
 import type { TrackPanelProps } from "../extensions";
 import { useLibrary } from "../store";
@@ -13,10 +13,19 @@ interface Props extends TrackPanelProps {
 export function StageParamsPanel({ trackId, stage }: Props) {
   const track = useLibrary((s) => s.details.get(trackId));
   const options = useLibrary((s) => s.summary.stages[stage].options);
+  const progress = useLibrary((s) => s.stageProgress.get(trackId)?.[stage]);
+  const outdated = useLibrary(
+    (s) => s.rows.get(trackId)?.outdatedStages?.some((name) => name === stage) === true,
+  );
   if (track === undefined || options === undefined) return null;
   const label = STAGE_ROWS.find((row) => row.key === stage)?.label ?? stage;
   return (
     <div className="stage-params">
+      {isAudioStageName(stage) && (
+        <span className="stage-state" data-testid={`stage-state-${stage}`}>
+          {stageState(track, stage, progress, outdated)}
+        </span>
+      )}
       {options.warning !== undefined && <p role="note">{options.warning}</p>}
       {options.params.map((p) => (
         <select
@@ -40,4 +49,8 @@ export function StageParamsPanel({ trackId, stage }: Props) {
 
 export function LevellerPanel({ trackId }: TrackPanelProps) {
   return <StageParamsPanel trackId={trackId} stage="leveller" />;
+}
+
+export function DenoisePanel({ trackId }: TrackPanelProps) {
+  return <StageParamsPanel trackId={trackId} stage="denoise" />;
 }

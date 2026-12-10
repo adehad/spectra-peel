@@ -1,15 +1,23 @@
-import { binDir, pool, pruneStale, sourcesDir, templatesDir } from "../build";
+import {
+  audioStagesOn,
+  binDir,
+  pool,
+  pruneStale,
+  sourcesDir,
+  stageFailures,
+  stagesPending,
+  templatesDir,
+} from "../build";
 import { loadTemplates } from "../chime";
 import { downloadTrack, isFetchableUrl } from "../download";
 import { allocatePath, assignPaths } from "../ledger";
 import { setFlag, type Manifest, type Track } from "../manifest";
-import { pruneStages } from "../stages";
+import { ModelLane, pruneStages, stageSettings, type StageProgress } from "../stages";
 import { TrackJobError, applyTrackOutput, type TrackOutput, type WorkerSetup } from "../track-work";
 import { ensureYtDlp } from "../ytdlp";
 import type { Deps } from "./app";
 import { HttpError, errorMessage, readJson, sendJson } from "./http";
 import { findTrack } from "./read";
-import { serverSetup } from "./rows";
 import { ManifestChangedError } from "./store";
 import { parseId, parseIds } from "./validate";
 import type { JobKind, JobStatus, TrackOutcome } from "./wire";
@@ -29,6 +37,8 @@ export class JobRunner {
   private readonly deps: JobDeps;
   private current: Promise<void> = Promise.resolve();
   private readonly beside = new Set<Promise<unknown>>();
+  /** Worker threads each have their own lane, so this one keeps model stages to one at a time across them. */
+  private readonly lane = new ModelLane();
   private closed = false;
   status: JobStatus | null = null;
 
@@ -85,6 +95,7 @@ export class JobRunner {
       await Promise.allSettled(this.beside);
       await this.reloadTemplates();
       if (status.kind === "build") await this.build(status, ids);
+      else if (status.kind === "stages") await this.stages(status, ids);
       else await this.download(status, ids ?? []);
       if (this.halted)
         throw this.closed ? new Error("the server is shutting down") : new ManifestChangedError();
@@ -145,10 +156,13 @@ export class JobRunner {
   }
 
   private setup(): WorkerSetup {
-    return serverSetup(this.deps.paths, this.deps.templates);
+    return { paths: this.deps.paths, templates: this.deps.templates };
   }
 
   private log = (line: string): void => this.deps.hub.broadcast({ type: "log", message: line });
+
+  private progress = (event: StageProgress): void =>
+    this.deps.hub.broadcast({ type: "stage-progress", ...event });
 
   /** Runs one track's step; a failure outside the step's own handling still counts against that track. */
   private async guard(status: JobStatus, id: string, step: () => Promise<void>): Promise<void> {
@@ -182,32 +196,116 @@ export class JobRunner {
     });
   }
 
+  /**
+   * Runs the track's audio stages first when a build would otherwise run one itself. When the stage settings
+   * changed while its stages job ran, it goes round again, so a build never runs a model stage outside the lane.
+   */
   private async buildOne(status: JobStatus, id: string, setup: WorkerSetup): Promise<void> {
-    const { workers } = this.deps;
-    const claimed = await this.apply(id, (track, manifest) => {
-      allocatePath(manifest, track);
-      return { track: structuredClone(track), ledger: { ...manifest.paths } };
-    });
-    if (claimed === undefined) return;
-    const job = claimed.value;
+    const { paths } = this.deps;
+    let job: { track: Track; ledger: Record<string, string> } | undefined;
+    while (job === undefined) {
+      const live = this.deps.store.track(id);
+      if (live === undefined || this.halted) return;
+      let ranUnder: string | undefined;
+      if (await stagesPending(live, { paths })) {
+        try {
+          ranUnder = await this.stageOne(id, setup);
+        } catch (error) {
+          await this.failBuild(status, id, error);
+          return;
+        }
+        if (ranUnder === undefined) return;
+      }
+      const claimed = await this.apply(id, (track, manifest) => {
+        allocatePath(manifest, track);
+        return { track: structuredClone(track), ledger: { ...manifest.paths } };
+      });
+      if (claimed === undefined) return;
+      const { track } = claimed.value;
+      const stale =
+        ranUnder === undefined ? await stagesPending(track, { paths }) : stageSettings(track) !== ranUnder;
+      if (!stale) job = claimed.value;
+    }
     let output: TrackOutput;
     try {
-      output = await workers.run({ kind: "build", ...job, force: false }, setup, this.log);
+      output = await this.deps.workers.run(
+        { kind: "build", ...job, force: false },
+        setup,
+        this.log,
+        this.progress,
+      );
     } catch (error) {
-      const reason = errorMessage(error);
-      const saved = await this.apply(id, (live) => {
-        if (error instanceof TrackJobError && error.partial !== undefined)
-          applyTrackOutput(live, error.partial);
-        live.buildError = reason;
-      });
-      if (saved !== undefined) this.report(status, id, "failed", reason);
+      await this.failBuild(status, id, error);
       return;
     }
-    const saved = await this.apply(id, (live) => {
-      applyTrackOutput(live, output);
-      delete live.buildError;
+    const saved = await this.apply(id, (track) => {
+      applyTrackOutput(track, output);
+      delete track.buildError;
     });
     if (saved !== undefined) this.report(status, id, output.outcome === "unchanged" ? "unchanged" : "built");
+  }
+
+  /** Keeps what the failed job computed, such as a fresh analysis, and records why on the track. */
+  private async failBuild(status: JobStatus, id: string, error: unknown): Promise<void> {
+    const reason = errorMessage(error);
+    const saved = await this.apply(id, (track) => {
+      if (error instanceof TrackJobError && error.partial !== undefined)
+        applyTrackOutput(track, error.partial);
+      track.buildError = reason;
+    });
+    if (saved !== undefined) this.report(status, id, "failed", reason);
+  }
+
+  /**
+   * Runs one track's audio stages on the worker pool behind the runner's lane, then applies their results,
+   * so the build that follows finds every stage output cached. The track is copied once its turn in the lane
+   * comes, so edits made while it waited are run. A job that throws applies what it computed and rethrows.
+   * Resolves to the `stageSettings` it ran under, or undefined when the job is halted, before or while it
+   * waits for the lane, or the track is gone.
+   */
+  private async stageOne(id: string, setup: WorkerSetup): Promise<string | undefined> {
+    let ran: { settings: string; output: TrackOutput } | undefined;
+    try {
+      ran = await this.lane.run(async () => {
+        const live = this.deps.store.track(id);
+        if (this.halted || live === undefined) return undefined;
+        const track = structuredClone(live);
+        const settings = stageSettings(track);
+        const job = { kind: "stages", track, force: false } as const;
+        return { settings, output: await this.deps.workers.run(job, setup, this.log, this.progress) };
+      });
+    } catch (error) {
+      if (error instanceof TrackJobError && error.partial !== undefined) {
+        const partial = error.partial;
+        await this.apply(id, (t) => applyTrackOutput(t, partial));
+      }
+      throw error;
+    }
+    if (ran === undefined) return undefined;
+    const { settings, output } = ran;
+    return (await this.apply(id, (t) => applyTrackOutput(t, output))) === undefined ? undefined : settings;
+  }
+
+  /**
+   * Runs the audio stages of the kept tracks that have one on, without building. It writes pipeline-owned
+   * fields only, so it never touches `rev`. A track counts as failed when a stage failed under its settings.
+   */
+  private async stages(status: JobStatus, ids: readonly string[] | undefined): Promise<void> {
+    const todo = this.deps.store.manifest.tracks
+      .filter((t) => t.excluded !== true && (ids === undefined || ids.includes(t.id)) && audioStagesOn(t))
+      .map((t) => t.id);
+    this.begin(status, todo.length);
+    const setup = this.setup();
+    for (const id of todo) {
+      if (this.halted) return;
+      await this.guard(status, id, async () => {
+        if ((await this.stageOne(id, setup)) === undefined) return;
+        const live = this.deps.store.track(id);
+        const failures = live === undefined ? [] : stageFailures(live);
+        if (failures.length === 0) this.report(status, id, "staged");
+        else this.report(status, id, "failed", failures.join("; "));
+      });
+    }
   }
 
   /** Analysis after a download sets `edits-stale` when the track has edits, so it rejoins the review queue. */

@@ -82,10 +82,11 @@ function parseStages(value: unknown, statuses: StageStatuses): Partial<Stages> {
   for (const [key, raw] of Object.entries(object(value, "stages"))) {
     const row = STAGE_ROWS.find((s) => s.key === key);
     if (row === undefined) bad(`unknown stage ${key}`);
+    const on = bool(raw, key);
     const { live, hint } = statuses[row.key];
-    if (!live)
+    if (on && !live)
       bad(`the ${row.label.toLowerCase()} stage is not available${hint === undefined ? "" : ` (${hint})`}`);
-    out[row.key] = bool(raw, key);
+    out[row.key] = on;
   }
   return out;
 }

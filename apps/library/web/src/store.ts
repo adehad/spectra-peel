@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import type { Track } from "../../src/manifest";
+import type { StageProgressView } from "../../src/stage-view";
 import {
   STAGES_UNREPORTED,
   type BuildState,
@@ -76,6 +77,8 @@ export interface LibraryState {
   job: JobStatus | null;
   jobsFinished: number;
   notice: string;
+  /** The running audio stage of each track, by track id then stage, until that track's next `track` event. */
+  stageProgress: ReadonlyMap<string, Partial<Record<string, StageProgressView>>>;
 }
 
 export const useLibrary = create<LibraryState>()(() => ({
@@ -96,6 +99,7 @@ export const useLibrary = create<LibraryState>()(() => ({
   job: null,
   jobsFinished: 0,
   notice: "",
+  stageProgress: new Map(),
 }));
 
 export const draftKey = (id: string, key: TagKey): string => `${id}:${key}`;

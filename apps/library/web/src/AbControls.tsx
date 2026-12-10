@@ -6,23 +6,20 @@ export function AbControls({ ab, stale, track }: { ab: AbState; stale: boolean; 
   const match = ab.hasB ? matchText(abGainDb(track.result, track.analysis)) : null;
   return (
     <fieldset className="ab" aria-label="Compare input and build">
-      <button
-        type="button"
-        aria-pressed={ab.side === "A"}
-        onClick={() => {
-          if (ab.side !== "A") ab.switchSide();
-        }}
-      >
+      <button type="button" aria-pressed={ab.side === "A"} onClick={() => ab.choose("A")}>
         A input
       </button>
-      <button
-        type="button"
-        aria-pressed={ab.side === "B"}
-        disabled={!ab.hasB}
-        onClick={() => {
-          if (ab.side !== "B") ab.switchSide();
-        }}
-      >
+      {ab.hasS && (
+        <button
+          type="button"
+          aria-pressed={ab.side === "S"}
+          title="The input after the audio stages, which the build starts from"
+          onClick={() => ab.choose("S")}
+        >
+          S
+        </button>
+      )}
+      <button type="button" aria-pressed={ab.side === "B"} disabled={!ab.hasB} onClick={() => ab.choose("B")}>
         B {stale ? "previous build" : "build"}
       </button>
       <button type="button" onClick={ab.toggle}>

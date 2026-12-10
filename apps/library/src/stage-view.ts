@@ -117,3 +117,36 @@ export function stageParamPatch(
     [stage]: { ...options.defaults, ...stageParamsOf(track, stage), [key]: choice.value },
   };
 }
+
+/** Stages that turn the input into a new audio file, in build order. */
+export const AUDIO_STAGE_NAMES = ["denoise"] as const satisfies readonly (keyof Stages)[];
+export type AudioStageName = (typeof AUDIO_STAGE_NAMES)[number];
+export const isAudioStageName = (value: unknown): value is AudioStageName =>
+  AUDIO_STAGE_NAMES.some((n) => n === value);
+
+export interface StageProgressView {
+  fraction: number;
+  etaSeconds: number | null;
+}
+
+/**
+ * One line on where an audio stage stands for this track. `outdated` says its result was made under other
+ * settings or another input, as the server reports in the row.
+ */
+export function stageState(
+  track: Track,
+  stage: AudioStageName,
+  live: StageProgressView | undefined,
+  outdated: boolean,
+): string {
+  if (!track.stages[stage]) return "off";
+  if (live !== undefined) {
+    const eta = live.etaSeconds === null ? "" : `, about ${Math.round(live.etaSeconds)} s left`;
+    return `running, ${Math.round(live.fraction * 100)}%${eta}`;
+  }
+  const result = track.stageResults?.[stage];
+  if (result === undefined) return "not run";
+  if (outdated) return "out of date, runs again on the next build";
+  if (result.error !== undefined) return `failed: ${result.error}`;
+  return `done in ${result.seconds} s on ${result.device}`;
+}

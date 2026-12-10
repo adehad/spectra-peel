@@ -17,7 +17,8 @@ import {
   type StageResults,
   type Track,
 } from "./manifest";
-import { isAudioStageName, type AudioStageName, type StageProgress } from "./stages";
+import { isAudioStageName, type AudioStageName } from "./stage-view";
+import type { StageProgress } from "./stages";
 
 /**
  * One track's analysis, build or audio stages. `track` is a copy. `ledger` is the caller's path ledger after it claimed
@@ -31,8 +32,6 @@ export type TrackJob =
 export interface WorkerSetup {
   paths: Paths;
   templates: LoadedTemplates;
-  /** Empty runs every job with no audio stage; omitted takes the build default. */
-  stages?: readonly [];
 }
 
 export interface JobMessage extends WorkerSetup {
@@ -81,7 +80,6 @@ const isPartial = (value: unknown): value is TrackPartial =>
 export const isStageProgress = (value: unknown): value is StageProgress =>
   isObject(value) &&
   typeof value["id"] === "string" &&
-  typeof value["stage"] === "string" &&
   isAudioStageName(value["stage"]) &&
   typeof value["fraction"] === "number" &&
   (value["etaSeconds"] === null || typeof value["etaSeconds"] === "number");
@@ -146,7 +144,7 @@ export async function runTrackJob(
   log: (line: string) => void,
   progress: (event: StageProgress) => void = () => undefined,
 ): Promise<TrackOutput> {
-  const { job, paths, templates, stages } = message;
+  const { job, paths, templates } = message;
   const { track } = job;
   if (job.kind === "analyse") {
     const before = track.analysis;
@@ -162,7 +160,7 @@ export async function runTrackJob(
     ...newManifest([track]),
     paths: job.kind === "build" ? { ...job.ledger } : {},
   };
-  const ctx = { manifest, paths, templates, log, progress, ...(stages === undefined ? {} : { stages }) };
+  const ctx = { manifest, paths, templates, log, progress };
   let outcome: "built" | "unchanged" | "staged";
   try {
     if (job.kind === "build") outcome = await buildTrack(track, ctx, job.force);

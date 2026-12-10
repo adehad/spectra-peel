@@ -1,9 +1,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { within } from "./build";
+import { inputPath, within, type Paths } from "./build";
 import { LEVELLER_HOP_SEC, LEVELLER_OFFSET_SEC } from "./leveller";
 import type { Track } from "./manifest";
-import { stagesRoot } from "./stages";
+import { AUDIO_STAGES } from "./audiostages";
+import { effectiveStageFile, stagesRoot } from "./stages";
 import type { LevellerCurveData } from "./stage-view";
 
 /**
@@ -31,4 +32,17 @@ export async function levellerCurve(track: Track, outDir: string): Promise<Level
     minDb: result.minDb,
     maxDb: result.maxDb,
   };
+}
+
+/**
+ * `GET /audio/stage/:id?part=effective`: the audio the leveller and ducks start from, on the input
+ * timeline. A stage output made under other settings is not served; the input stands in until the stage
+ * runs again. Null for an unknown part, or a stage file that lies outside the stages folder.
+ */
+export function stageAudioFile(track: Track, part: string, paths: Paths): string | null {
+  if (part !== "effective") return null;
+  const file = effectiveStageFile(track, AUDIO_STAGES);
+  if (file === undefined) return inputPath(track, paths);
+  const path = join(paths.out, file);
+  return within(stagesRoot(paths.out), path) ? path : null;
 }

@@ -66,22 +66,33 @@ describe("PATCH /api/tracks/:id", () => {
     });
   });
 
-  it("reports which stages are live, and refuses one that is not and a version label another copy holds", async () => {
+  it("reports which stages are live, refuses turning on one that is not, and a version label another copy holds", async () => {
     await withServer(async (port) => {
       const tracks = await call(port, "GET", "/api/tracks");
       if (!isTracksResponse(tracks.body)) throw new Error("not a tracks response");
       expect(tracks.body.summary.stages.loudness).toEqual({ live: true });
       expect(tracks.body.summary.stages.leveller.live).toBe(true);
-      expect(tracks.body.summary.stages.denoise).toEqual({ live: false, hint: "coming later" });
-      expect(await patch(port, fixture.ids.plain, 0, { stages: { denoise: true } })).toEqual({
+      expect(tracks.body.summary.stages.singerSplit).toEqual({ live: false, hint: "coming later" });
+      expect(await patch(port, fixture.ids.plain, 0, { stages: { singerSplit: true } })).toEqual({
         status: 400,
-        body: { error: "the denoise stage is not available (coming later)" },
+        body: { error: "the singer split stage is not available (coming later)" },
       });
       expect((await patch(port, fixture.ids.copyA, 0, { versionLabel: "Live" })).status).toBe(200);
       const taken = await patch(port, fixture.ids.copyB, 0, { versionLabel: "live" });
       expect(taken.status).toBe(409);
       expect(taken.body).toMatchObject({ error: "label-taken", owner: fixture.ids.copyA });
       expect((await detailOf(port, fixture.ids.copyB)).row.rev).toBe(0);
+    });
+  });
+
+  it("turns off a stage that is on but cannot run here", async () => {
+    await withRunning(async ({ port, app }) => {
+      const id = fixture.ids.plain;
+      await app.store.mutate((m) => {
+        for (const t of m.tracks) if (t.id === id) t.stages.singerSplit = true;
+      });
+      expect((await patch(port, id, 0, { stages: { singerSplit: false } })).status).toBe(200);
+      expect((await detailOf(port, id)).track.stages.singerSplit).toBe(false);
     });
   });
 

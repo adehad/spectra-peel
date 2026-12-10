@@ -1,6 +1,6 @@
 import type { Paths } from "../build";
 import type { Stages } from "../manifest";
-import { levellerCheck } from "../stage-meta";
+import { denoiseCheck, levellerCheck } from "../stage-meta";
 import type { StageStatus, StageStatuses } from "./wire";
 
 /** Whether a stage can run on this server: its code ships, and any model and runtime it needs are here. */
@@ -14,7 +14,7 @@ export const STAGE_CHECKS: Readonly<Record<keyof Stages, StatusCheck>> = {
   chimeTrim: ready,
   loudness: ready,
   leveller: levellerCheck,
-  denoise: comingLater,
+  denoise: denoiseCheck,
   singerSplit: comingLater,
 };
 

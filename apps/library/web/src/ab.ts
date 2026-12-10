@@ -1,7 +1,8 @@
 import type { Analysis, BuildResult } from "../../src/manifest";
 import { formatDb } from "./format";
 
-export type Side = "A" | "B";
+/** A is the input, B the build, S the input after the audio stages, on the input timeline. */
+export type Side = "A" | "B" | "S";
 
 export const AUDITION_SEC = 2;
 

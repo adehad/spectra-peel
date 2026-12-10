@@ -3,7 +3,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_STAGES, type BuildResult, type Track } from "./manifest";
-import { levellerCurve } from "./stage-api";
+import { AUDIO_STAGES } from "./audiostages";
+import { levellerCurve, stageAudioFile } from "./stage-api";
+import { outdatedStages, resolvedStageKey } from "./stages";
 import { removeTemp } from "./testing/temp";
 
 const dir = mkdtempSync(join(tmpdir(), "library-stage-api-"));
@@ -69,5 +71,53 @@ describe("levellerCurve", () => {
       t.result = built("b1");
       expect(await levellerCurve(t, dir)).toBeNull();
     }
+  });
+});
+
+/** A track with denoise's result recorded under the key its current settings give. */
+function denoised(id: string, file: string, error?: string): Track {
+  const t = track(id);
+  t.analysis = {
+    inputStamp: `in:${id}`,
+    trimKey: "t",
+    trim: { startSec: 0, endSec: 60 },
+    integratedLufs: null,
+    truePeakDbtp: null,
+    events: [],
+    fingerprint: "",
+  };
+  t.stages.denoise = true;
+  const key = resolvedStageKey(t, `in:${id}`, AUDIO_STAGES) ?? "";
+  t.stageResults = {
+    denoise: { key, file, seconds: 1, device: "CPU", ...(error === undefined ? {} : { error }) },
+  };
+  return t;
+}
+
+describe("stageAudioFile", () => {
+  const paths = { raw: join(dir, "raw"), out: dir };
+
+  it("serves the effective input: the denoised file while denoise is on, else the input", () => {
+    const t = denoised("s", "stages/s/denoise-k.flac");
+    expect(stageAudioFile(t, "effective", paths)).toBe(join(dir, "stages/s/denoise-k.flac"));
+    expect(stageAudioFile(t, "nonsense", paths)).toBeNull();
+    t.stages.denoise = false;
+    expect(stageAudioFile(t, "effective", paths)).toBe(join(paths.raw, t.raw));
+    const plain = track("u");
+    expect(stageAudioFile(plain, "effective", paths)).toBe(join(paths.raw, plain.raw));
+  });
+
+  it("serves the input when denoise failed, and nothing from outside the stages folder", () => {
+    const failed = denoised("s", "", "boom");
+    expect(stageAudioFile(failed, "effective", paths)).toBe(join(paths.raw, failed.raw));
+    expect(stageAudioFile(denoised("s", "stages/../outside.flac"), "effective", paths)).toBeNull();
+  });
+
+  it("serves the input, and reports the stage out of date, once its settings change", () => {
+    const t = denoised("s", "stages/s/denoise-k.flac");
+    expect(outdatedStages(t, AUDIO_STAGES)).toEqual([]);
+    t.stageParams = { denoise: { limitDb: 6 } };
+    expect(outdatedStages(t, AUDIO_STAGES)).toEqual(["denoise"]);
+    expect(stageAudioFile(t, "effective", paths)).toBe(join(paths.raw, t.raw));
   });
 });

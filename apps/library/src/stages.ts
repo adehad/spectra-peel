@@ -20,6 +20,7 @@ import {
 } from "./manifest";
 import { modelDirs, unavailableHint } from "./models";
 import type { OrtLoader, OrtNode } from "./ort";
+import type { AudioStageName } from "./stage-view";
 
 export const stagesRoot = (outDir: string): string => join(outDir, "stages");
 
@@ -158,14 +159,16 @@ function setter(stage: StageName, key: string): ParamSetter {
   return set;
 }
 
-const settingsOf = (track: Track): string => JSON.stringify([track.stages, track.stageParams ?? null]);
+/** Which stages are on and their parameters, as one comparable string. */
+export const stageSettings = (track: Track): string =>
+  JSON.stringify([track.stages, track.stageParams ?? null]);
 
 /**
  * `tokens` are `stage=on|off`, each followed by that stage's `param=value` pairs. All or nothing: a bad
  * token throws before the track changes. Bumps `rev` once when anything changed and returns whether it did.
  */
 export function applyStageSettings(track: Track, tokens: readonly string[]): boolean {
-  const before = settingsOf(track);
+  const before = stageSettings(track);
   const stages: Stages = { ...track.stages };
   const params: StageParams = structuredClone(track.stageParams ?? {});
   let current: StageName | undefined;
@@ -187,7 +190,7 @@ export function applyStageSettings(track: Track, tokens: readonly string[]): boo
   }
   track.stages = stages;
   if (Object.keys(params).length > 0) track.stageParams = params;
-  if (settingsOf(track) === before) return false;
+  if (stageSettings(track) === before) return false;
   bumpRev(track);
   return true;
 }
@@ -218,11 +221,6 @@ export function formatStages(track: Track): string {
     `singerSplit ${on("singerSplit")}`,
   ].join(", ");
 }
-
-export type AudioStageName = "denoise";
-export const AUDIO_STAGE_NAMES: readonly AudioStageName[] = ["denoise"];
-export const isAudioStageName = (value: string): value is AudioStageName =>
-  AUDIO_STAGE_NAMES.some((n) => n === value);
 
 /** A file on the input timeline, and the key that names its contents. */
 export interface StageStep {
@@ -296,28 +294,42 @@ const resultUnder = (track: Track, stage: AudioStage, key: string): boolean => {
 };
 
 /**
- * The effective input's key as the recorded stage results stand: a stage that failed under its chained key
- * passes its input's key on, as `effectiveInput` does, and so does one in `unavailable` with no result under
- * its key. Null when no audio stage is on.
+ * Each enabled stage with the key its output has under the current settings, and the effective input's key,
+ * as the recorded results stand: a stage that failed under its chained key passes its input's key on, as
+ * `effectiveInput` does, and so does one in `unavailable` with no result under its key. `key` is null when no
+ * audio stage is on.
  */
-export function resolvedStageKey(
+function walkChain(
   track: Track,
   inputStamp: string,
   stages: readonly AudioStage[],
   unavailable: ReadonlySet<AudioStageName> = new Set(),
-): string | null {
+): { key: string | null; steps: [AudioStage, string][] } {
   let key: string | null = null;
+  const steps: [AudioStage, string][] = [];
   for (const stage of stages) {
     if (!stage.enabled(track)) continue;
     const prev: string = key ?? inputStamp;
     const next = keyFor(stage, track, prev);
+    steps.push([stage, next]);
     const skipped =
       failedUnder(track, stage, next) !== undefined ||
       (unavailable.has(stage.name) && !resultUnder(track, stage, next));
     key = skipped ? prev : next;
   }
-  return key;
+  return { key, steps };
 }
+
+/**
+ * The effective input's key as the recorded stage results stand, with the stages in `unavailable` passed over
+ * unless they already have an output. Null when no audio stage is on.
+ */
+export const resolvedStageKey = (
+  track: Track,
+  inputStamp: string,
+  stages: readonly AudioStage[],
+  unavailable?: ReadonlySet<AudioStageName>,
+): string | null => walkChain(track, inputStamp, stages, unavailable).key;
 
 /** The stages whose models cannot run here, so `effectiveInput` passes over them without recording anything. */
 export async function unavailableStages(
@@ -327,6 +339,18 @@ export async function unavailableStages(
   const dirs = modelDirs(outDir);
   const hints = await Promise.all(stages.map((stage) => unavailableHint(stage.models, dirs)));
   return new Set(stages.filter((_, i) => hints[i] !== undefined).map((stage) => stage.name));
+}
+
+/** Enabled stages whose recorded result was made under other settings or another input, so it no longer applies. */
+export function outdatedStages(track: Track, stages: readonly AudioStage[]): AudioStageName[] {
+  const stamp = track.analysis?.inputStamp;
+  if (stamp === undefined) return [];
+  return walkChain(track, stamp, stages)
+    .steps.filter(([stage, key]) => {
+      const result = track.stageResults?.[stage.name];
+      return result !== undefined && result.key !== key;
+    })
+    .map(([stage]) => stage.name);
 }
 
 /**
@@ -366,22 +390,15 @@ export async function stageRunNeeded(
 }
 
 /** Each enabled stage whose result under its chained key is a failure, with its message. */
-export function chainFailures(
+export const chainFailures = (
   track: Track,
   inputStamp: string,
   stages: readonly AudioStage[],
-): { stage: AudioStageName; error: string }[] {
-  const failures: { stage: AudioStageName; error: string }[] = [];
-  let key = inputStamp;
-  for (const stage of stages) {
-    if (!stage.enabled(track)) continue;
-    const next = keyFor(stage, track, key);
-    const error = failedUnder(track, stage, next);
-    if (error === undefined) key = next;
-    else failures.push({ stage: stage.name, error });
-  }
-  return failures;
-}
+): { stage: AudioStageName; error: string }[] =>
+  walkChain(track, inputStamp, stages).steps.flatMap(([stage, key]) => {
+    const error = failedUnder(track, stage, key);
+    return error === undefined ? [] : [{ stage: stage.name, error }];
+  });
 
 const modelLane = new ModelLane();
 
@@ -412,7 +429,7 @@ async function runStage(
   });
 }
 
-const UNAVAILABLE = "onnxruntime-node has no build for this platform";
+export const ORT_MISSING_HINT = "onnxruntime-node has no build for this platform";
 
 /**
  * The output of the last enabled audio stage, running any whose output is missing or stale. A stage
@@ -432,7 +449,7 @@ export async function effectiveInput(track: Track, input: StageInput, ctx: Chain
       const key = keyFor(stage, track, step.key);
       const failure = failedUnder(track, stage, key);
       if (!ctx.force && failure !== undefined) {
-        setFlag(track, failure === UNAVAILABLE ? "stages-unavailable" : "stage-failed", true);
+        setFlag(track, failure === ORT_MISSING_HINT ? "stages-unavailable" : "stage-failed", true);
         ctx.log(`${track.id}: ${stage.name} failed before with these settings and is skipped: ${failure}`);
       } else {
         const cached = ctx.force ? undefined : await stage.cached(track, key, step, ctx.outDir);
@@ -446,9 +463,9 @@ export async function effectiveInput(track: Track, input: StageInput, ctx: Chain
           } else {
             ort ??= await ctx.ort();
             if (ort === null) {
-              stage.failed(track, key, UNAVAILABLE, 0);
+              stage.failed(track, key, ORT_MISSING_HINT, 0);
               setFlag(track, "stages-unavailable", true);
-              ctx.log(`${track.id}: ${stage.name} is skipped: ${UNAVAILABLE}`);
+              ctx.log(`${track.id}: ${stage.name} is skipped: ${ORT_MISSING_HINT}`);
             } else {
               step = await runStage(stage, track, key, { ...step, durationSec: input.durationSec }, ort, ctx);
             }
@@ -461,14 +478,17 @@ export async function effectiveInput(track: Track, input: StageInput, ctx: Chain
   return step;
 }
 
-/** The output of the last enabled audio stage that wrote one, relative to the output root; undefined when the input passes through. */
-export function effectiveStageFile(track: Track): string | undefined {
+/**
+ * The output of the last enabled audio stage that wrote one under the current settings, relative to the output
+ * root; undefined when the input passes through.
+ */
+export function effectiveStageFile(track: Track, stages: readonly AudioStage[]): string | undefined {
+  const stamp = track.analysis?.inputStamp;
+  if (stamp === undefined) return undefined;
   let file: string | undefined;
-  for (const name of AUDIO_STAGE_NAMES) {
-    const result = track.stageResults?.[name];
-    if (track.stages[name] && result !== undefined && result.error === undefined && result.file !== "") {
-      file = result.file;
-    }
+  for (const [stage, key] of walkChain(track, stamp, stages).steps) {
+    const result = track.stageResults?.[stage.name];
+    if (result?.key === key && result.error === undefined && result.file !== "") file = result.file;
   }
   return file;
 }

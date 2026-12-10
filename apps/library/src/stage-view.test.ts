@@ -1,9 +1,29 @@
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MODELS } from "@spectra-peel/engine";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_STAGES, type Track } from "./manifest";
+import { STAGE_MODELS, modelDirs } from "./models";
 import { stageStatuses } from "./server/stage-status";
-import { STAGE_ROWS } from "./server/wire";
-import { LEVELLER_OPTIONS, levellerCheck } from "./stage-meta";
-import { curvePoints, isLevellerCurve, paramChoices, paramValue, stageParamPatch } from "./stage-view";
+import {
+  DENOISE_OPTIONS,
+  LEVELLER_OPTIONS,
+  ORT_BROKEN_HINT,
+  denoiseCheck,
+  levellerCheck,
+  modelStageCheck,
+} from "./stage-meta";
+import {
+  curvePoints,
+  isLevellerCurve,
+  paramChoices,
+  paramValue,
+  stageParamPatch,
+  stageState,
+} from "./stage-view";
+import { ORT_MISSING_HINT } from "./stages";
+import { removeTemp } from "./testing/temp";
 
 const track = (): Track => ({
   id: "v1",
@@ -27,13 +47,15 @@ describe("stage statuses", () => {
     ]);
   });
 
-  it("leaves only the model stages not live", async () => {
+  it("reports each stage through its own check", async () => {
     const statuses = await stageStatuses(paths);
-    expect(STAGE_ROWS.filter((row) => statuses[row.key].live).map((row) => row.key)).toEqual([
-      "chimeTrim",
-      "loudness",
-      "leveller",
+    expect([statuses.chimeTrim.live, statuses.loudness.live, statuses.leveller.live]).toEqual([
+      true,
+      true,
+      true,
     ]);
+    expect(statuses.denoise).toEqual(await denoiseCheck(paths));
+    expect(statuses.singerSplit).toEqual({ live: false, hint: "coming later" });
   });
 });
 
@@ -94,4 +116,94 @@ describe("display helpers", () => {
     expect(isLevellerCurve({ ...curve, hopSec: undefined })).toBe(false);
     expect(isLevellerCurve(null)).toBe(false);
   });
+});
+
+describe("stageState", () => {
+  it("reads off, not run, running, done and failed", () => {
+    const t = track();
+    expect(stageState(t, "denoise", undefined, false)).toBe("off");
+    t.stages.denoise = true;
+    expect(stageState(t, "denoise", undefined, false)).toBe("not run");
+    expect(stageState(t, "denoise", { fraction: 0.4, etaSeconds: 90 }, false)).toBe(
+      "running, 40%, about 90 s left",
+    );
+    expect(stageState(t, "denoise", { fraction: 0.02, etaSeconds: null }, false)).toBe("running, 2%");
+    t.stageResults = {
+      denoise: { key: "k", file: "stages/v1/denoise-k.flac", seconds: 75.2, device: "CPU, 8 threads" },
+    };
+    expect(stageState(t, "denoise", undefined, false)).toBe("done in 75.2 s on CPU, 8 threads");
+    expect(stageState(t, "denoise", undefined, true)).toBe("out of date, runs again on the next build");
+    t.stageResults = { denoise: { key: "k", file: "", seconds: 3, device: "CPU, 8 threads", error: "boom" } };
+    expect(stageState(t, "denoise", undefined, false)).toBe("failed: boom");
+  });
+});
+
+const noOrt = (): Promise<null> => Promise.resolve(null);
+const brokenOrt = (): Promise<null> => Promise.reject(new Error("no binding"));
+
+/** Runs `run` against an output folder whose model cache holds denoise's model. */
+function withModelCache(run: (out: string) => Promise<void>): () => Promise<void> {
+  return async () => {
+    const out = mkdtempSync(join(tmpdir(), "library-models-"));
+    try {
+      const { cache } = modelDirs(out);
+      mkdirSync(cache, { recursive: true });
+      for (const id of STAGE_MODELS.denoise) writeFileSync(join(cache, `${MODELS[id].sha256}.onnx`), "");
+      await run(out);
+    } finally {
+      await removeTemp(out);
+    }
+  };
+}
+
+describe("model stage statuses", () => {
+  it("offer denoise's strength choices with the speech warning", () => {
+    expect(DENOISE_OPTIONS.warning).toContain("trained on speech");
+    expect(DENOISE_OPTIONS.params[0]?.choices.map((c) => c.value)).toEqual([6, 12, null]);
+    expect(DENOISE_OPTIONS.defaults).toEqual({ limitDb: 12 });
+  });
+
+  it("are not live while a model the stage needs is missing, and say how to fetch it", async () => {
+    const out = mkdtempSync(join(tmpdir(), "library-no-models-"));
+    try {
+      const status = await modelStageCheck("singerSplit", DENOISE_OPTIONS, noOrt)({ raw: "raw", out });
+      expect(status.live).toBe(false);
+      expect(status.hint).toContain("library models fetch");
+    } finally {
+      await removeTemp(out);
+    }
+  });
+
+  it("say to add HT-Demucs from a file while denoise lacks it, since it is not hosted", async () => {
+    const out = mkdtempSync(join(tmpdir(), "library-no-stems-"));
+    try {
+      expect(await modelStageCheck("denoise", DENOISE_OPTIONS, noOrt)({ raw: "raw", out })).toEqual({
+        live: false,
+        hint: "htdemucs-stems is not hosted: run library models add htdemucs-stems <file>",
+      });
+    } finally {
+      await removeTemp(out);
+    }
+  });
+
+  it(
+    "are not live where onnxruntime-node does not load",
+    withModelCache(async (out) => {
+      expect(await modelStageCheck("denoise", DENOISE_OPTIONS, noOrt)({ raw: "raw", out })).toEqual({
+        live: false,
+        hint: ORT_MISSING_HINT,
+      });
+      expect(await modelStageCheck("denoise", DENOISE_OPTIONS, brokenOrt)({ raw: "raw", out })).toEqual({
+        live: false,
+        hint: ORT_BROKEN_HINT,
+      });
+    }),
+  );
+
+  it.skipIf(process.platform === "darwin" && process.arch === "x64")(
+    "report denoise live with its options once its model is here and the runtime loads",
+    withModelCache(async (out) => {
+      expect(await denoiseCheck({ raw: "raw", out })).toEqual({ live: true, options: DENOISE_OPTIONS });
+    }),
+  );
 });

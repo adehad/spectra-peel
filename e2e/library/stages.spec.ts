@@ -1,5 +1,7 @@
 import type { Locator, Page } from "@playwright/test";
+import { modelDirs } from "../../apps/library/src/models";
 import { isTrackDetail } from "../../apps/library/src/server/wire";
+import { STEMS_MODEL_VAR, addStemsModel, stemsModelFile } from "../../apps/library/src/testing/models";
 import { expect, library, openFirstTrack, openTrack, rebuild, test, useFixtureLibrary } from "./fixtures";
 
 useFixtureLibrary();
@@ -25,11 +27,34 @@ test("turns the leveller on, sets its range, rebuilds and draws its curve", asyn
   await expect(page.getByRole("combobox", { name: "Leveller Range" })).toHaveValue("9");
 });
 
-test("keeps the model stages disabled, with the server's reason", async ({ page }) => {
+test("keeps the singer split disabled, with the server's reason", async ({ page }) => {
   await openFirstTrack(page);
-  await expect(stages(page).getByRole("checkbox", { name: /^Denoise/ })).toBeDisabled();
   await expect(stages(page).getByRole("checkbox", { name: /^Singer split/ })).toBeDisabled();
-  await expect(stages(page).getByText("(coming later)")).toHaveCount(2);
+  await expect(stages(page).getByText("(coming later)")).toHaveCount(1);
+});
+
+test("denoise asks for HT-Demucs, then shows its warning, runs on request and reports where it ran", async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  await openFirstTrack(page);
+  const denoise = stages(page).getByRole("checkbox", { name: "Denoise" });
+  await expect(denoise).toBeDisabled();
+  await expect(stages(page).getByText("run library models add htdemucs-stems <file>")).toBeVisible();
+  test.skip(stemsModelFile() === undefined, `set ${STEMS_MODEL_VAR} to htdemucs-stems.onnx to run denoise`);
+  await addStemsModel(modelDirs(library().paths.out));
+  await page.reload();
+  await openFirstTrack(page);
+  await denoise.click();
+  await expect(denoise).toBeChecked();
+  await expect(stages(page).getByRole("note")).toContainText("trained on speech");
+  await expect(page.getByTestId("stage-state-denoise")).toHaveText("not run");
+  await expect(page.getByRole("button", { name: "S", exact: true })).toBeVisible();
+  const run = await page.request.post("/api/stages/run", { data: {} });
+  expect(run.status()).toBe(202);
+  await expect(page.getByTestId("stage-state-denoise")).toContainText("done in", { timeout: 120_000 });
+  await page.getByRole("button", { name: "S", exact: true }).click();
+  await expect(page.getByRole("button", { name: "S", exact: true })).toHaveAttribute("aria-pressed", "true");
 });
 
 test("shows a range set from the CLI that is not one of the choices", async ({ page, request }) => {

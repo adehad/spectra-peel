@@ -6,7 +6,11 @@ import { useLibrary } from "./store";
 
 export const RETRY_MS = 2000;
 
-const JOB_NAMES: Readonly<Record<JobKind, string>> = { build: "Build", download: "Download" };
+const JOB_NAMES: Readonly<Record<JobKind, string>> = {
+  build: "Build",
+  download: "Download",
+  stages: "Stages",
+};
 
 const report = (error: unknown): void => notify(errorText(error));
 
@@ -22,6 +26,13 @@ function refresh(id: string): void {
   if (useLibrary.getState().rows.has(id)) void refreshTrack(id).catch(report);
 }
 
+function withoutKey<V>(map: ReadonlyMap<string, V>, key: string): ReadonlyMap<string, V> {
+  if (!map.has(key)) return map;
+  const next = new Map(map);
+  next.delete(key);
+  return next;
+}
+
 function handle(event: ServerEvent): void {
   switch (event.type) {
     case "hello":
@@ -29,6 +40,7 @@ function handle(event: ServerEvent): void {
       useLibrary.setState((s) => ({
         blocked: event.blocked,
         job: event.job,
+        stageProgress: new Map(),
         jobsFinished: s.job !== null && event.job === null ? s.jobsFinished + 1 : s.jobsFinished,
       }));
       return;
@@ -45,6 +57,7 @@ function handle(event: ServerEvent): void {
       return;
     case "track":
       useLibrary.setState((s) => ({
+        stageProgress: withoutKey(s.stageProgress, event.id),
         job: {
           kind: event.kind,
           done: event.done,
@@ -57,13 +70,21 @@ function handle(event: ServerEvent): void {
     case "log":
       say(event.message);
       return;
+    case "stage-progress":
+      useLibrary.setState((s) => ({
+        stageProgress: new Map(s.stageProgress).set(event.id, {
+          ...s.stageProgress.get(event.id),
+          [event.stage]: { fraction: event.fraction, etaSeconds: event.etaSeconds },
+        }),
+      }));
+      return;
     case "pruned": {
       const text = prunedText(event.paths.length, event.stages.length);
       if (text !== null) say(text);
       return;
     }
     case "job-done": {
-      useLibrary.setState((s) => ({ job: null, jobsFinished: s.jobsFinished + 1 }));
+      useLibrary.setState((s) => ({ job: null, jobsFinished: s.jobsFinished + 1, stageProgress: new Map() }));
       const name = JOB_NAMES[event.kind];
       const failed = event.failures > 0 ? `, ${event.failures} failed` : "";
       notify(`${name} finished${failed}${lastLine === "" ? "" : `: ${lastLine}`}`);

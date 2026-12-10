@@ -1,6 +1,7 @@
 import { access, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { AUDIO_STAGES } from "./audiostages";
 import {
   analyseTrack,
   binDir,
@@ -48,12 +49,12 @@ import { LABEL_COUNT, labelledSamples, labelsCsv, parseLabels, pickLabelTracks }
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { addModel, ensureModel, isModelId, modelDirs, modelStatus, neededModels } from "./models";
 import { scan } from "./scan";
+import { isAudioStageName } from "./stage-view";
 import {
   ModelLane,
   applyStageSettings,
   effectiveStageFile,
   formatStages,
-  isAudioStageName,
   pruneStages,
   type StageProgress,
 } from "./stages";
@@ -566,7 +567,7 @@ async function main(): Promise<void> {
                   showProgress,
                 );
                 applyTrackOutput(t, output);
-                console.log(`${t.id} ${effectiveStageFile(t) ?? "no audio stage applied"}`);
+                console.log(`${t.id} ${effectiveStageFile(t, AUDIO_STAGES) ?? "no audio stage applied"}`);
               } catch (error) {
                 failures++;
                 if (error instanceof TrackJobError && error.partial !== undefined)
