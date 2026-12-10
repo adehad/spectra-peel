@@ -12,6 +12,8 @@ import { removeTemp } from "./testing/temp";
 import {
   TrackJobError,
   applyTrackOutput,
+  isJobMessage,
+  isWorkerReply,
   runTrackJob,
   type JobMessage,
   type TrackJob,
@@ -158,5 +160,30 @@ describe("applyTrackOutput", () => {
     track.flags = ["download-failed", "limited"];
     applyTrackOutput(track, { analysis, flags: ["silent", "meta-failed", "length-mismatch"] });
     expect(track.flags).toEqual(["download-failed", "silent"]);
+  });
+});
+
+const stageProgress = (stage: string): unknown => ({
+  type: "stage-progress",
+  id: 1,
+  progress: { id: "t", stage, fraction: 0.5, etaSeconds: null },
+});
+
+describe("the stages job", () => {
+  it("runs on a copy and reports staged, with the analysis it used", async () => {
+    const output = await runTrackJob(
+      message({ kind: "stages", track: structuredClone(only()), force: false }),
+      quiet,
+    );
+    expect(output.outcome).toBe("staged");
+    expect(output.stageResults).toEqual({});
+  });
+
+  it("is a job message, and its progress is a reply only for an audio stage", () => {
+    expect(isJobMessage(message({ kind: "stages", track: only(), force: true, until: "denoise" }))).toBe(
+      true,
+    );
+    expect(isWorkerReply(stageProgress("denoise"))).toBe(true);
+    expect(isWorkerReply(stageProgress("leveller"))).toBe(false);
   });
 });

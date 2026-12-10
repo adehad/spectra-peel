@@ -1,5 +1,12 @@
 import { threadId } from "node:worker_threads";
-import { PIPELINE_FLAGS, analyseTrack, buildTrack, type LoadedTemplates, type Paths } from "./build";
+import {
+  PIPELINE_FLAGS,
+  analyseTrack,
+  buildTrack,
+  precomputeStages,
+  type LoadedTemplates,
+  type Paths,
+} from "./build";
 import { appliedEdits } from "./envelope";
 import {
   newManifest,
@@ -10,18 +17,22 @@ import {
   type StageResults,
   type Track,
 } from "./manifest";
+import { isAudioStageName, type AudioStageName, type StageProgress } from "./stages";
 
 /**
- * One track's analysis or build. `track` is a copy. `ledger` is the caller's path ledger after it claimed
+ * One track's analysis, build or audio stages. `track` is a copy. `ledger` is the caller's path ledger after it claimed
  * this track's path, so the build lands where the caller expects.
  */
 export type TrackJob =
   | { kind: "analyse"; track: Track; force: boolean }
-  | { kind: "build"; track: Track; ledger: Record<string, string>; force: boolean };
+  | { kind: "build"; track: Track; ledger: Record<string, string>; force: boolean }
+  | { kind: "stages"; track: Track; force: boolean; until?: AudioStageName };
 
 export interface WorkerSetup {
   paths: Paths;
   templates: LoadedTemplates;
+  /** Empty runs every job with no audio stage; omitted takes the build default. */
+  stages?: readonly [];
 }
 
 export interface JobMessage extends WorkerSetup {
@@ -34,18 +45,19 @@ export interface TrackPartial {
   analysis: Analysis;
   flags: string[];
   result?: BuildResult;
-  /** Present on a build's output only, `{}` when the track has none, so a cleared result clears the live one. */
+  /** Present on a build's or a stages job's output only, `{}` when the track has none, so a cleared result clears the live one. */
   stageResults?: StageResults;
 }
 
 /** What a job computed. `threadId` is the thread that ran it. */
 export interface TrackOutput extends TrackPartial {
-  outcome: "analysed" | "built" | "unchanged";
+  outcome: "analysed" | "built" | "unchanged" | "staged";
   threadId: number;
 }
 
 export type WorkerReply =
   | { type: "progress"; id: number; line: string }
+  | { type: "stage-progress"; id: number; progress: StageProgress }
   | { type: "done"; id: number; output: TrackOutput }
   | { type: "failed"; id: number; message: string; partial?: TrackPartial };
 
@@ -66,11 +78,23 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
 const isPartial = (value: unknown): value is TrackPartial =>
   isObject(value) && isObject(value["analysis"]) && Array.isArray(value["flags"]);
 
+export const isStageProgress = (value: unknown): value is StageProgress =>
+  isObject(value) &&
+  typeof value["id"] === "string" &&
+  typeof value["stage"] === "string" &&
+  isAudioStageName(value["stage"]) &&
+  typeof value["fraction"] === "number" &&
+  (value["etaSeconds"] === null || typeof value["etaSeconds"] === "number");
+
 export function isJobMessage(value: unknown): value is JobMessage {
   if (!isObject(value) || typeof value["id"] !== "number") return false;
   if (!isObject(value["paths"]) || !isObject(value["templates"])) return false;
   const job = value["job"];
-  return isObject(job) && (job["kind"] === "analyse" || job["kind"] === "build") && isObject(job["track"]);
+  return (
+    isObject(job) &&
+    (job["kind"] === "analyse" || job["kind"] === "build" || job["kind"] === "stages") &&
+    isObject(job["track"])
+  );
 }
 
 /** The id of a message that carries a numeric one, so even a malformed job can be answered. */
@@ -82,6 +106,8 @@ export function isWorkerReply(value: unknown): value is WorkerReply {
   switch (value["type"]) {
     case "progress":
       return typeof value["line"] === "string";
+    case "stage-progress":
+      return isStageProgress(value["progress"]);
     case "done":
       return isObject(value["output"]);
     case "failed":
@@ -115,8 +141,12 @@ const partialOf = (track: Track): TrackPartial | undefined =>
  * Runs one job on the calling thread, against the copy of the track the message carries. A build that
  * fails throws `TrackJobError` with whatever analysis it reached.
  */
-export async function runTrackJob(message: JobMessage, log: (line: string) => void): Promise<TrackOutput> {
-  const { job, paths, templates } = message;
+export async function runTrackJob(
+  message: JobMessage,
+  log: (line: string) => void,
+  progress: (event: StageProgress) => void = () => undefined,
+): Promise<TrackOutput> {
+  const { job, paths, templates, stages } = message;
   const { track } = job;
   if (job.kind === "analyse") {
     const before = track.analysis;
@@ -128,16 +158,24 @@ export async function runTrackJob(message: JobMessage, log: (line: string) => vo
       threadId,
     };
   }
-  const manifest: Manifest = { ...newManifest([track]), paths: { ...job.ledger } };
-  let outcome: "built" | "unchanged";
+  const manifest: Manifest = {
+    ...newManifest([track]),
+    paths: job.kind === "build" ? { ...job.ledger } : {},
+  };
+  const ctx = { manifest, paths, templates, log, progress, ...(stages === undefined ? {} : { stages }) };
+  let outcome: "built" | "unchanged" | "staged";
   try {
-    outcome = await buildTrack(track, { manifest, paths, templates, log }, job.force);
+    if (job.kind === "build") outcome = await buildTrack(track, ctx, job.force);
+    else {
+      await precomputeStages(track, ctx, job.force, job.until);
+      outcome = "staged";
+    }
   } catch (error) {
     const text = error instanceof Error ? error.message : String(error);
     throw new TrackJobError(text, partialOf(track), { cause: error });
   }
   const partial = partialOf(track);
-  if (partial === undefined) throw new Error(`${track.id} was built without an analysis`);
+  if (partial === undefined) throw new Error(`${track.id} has no analysis after its ${job.kind} job`);
   return { outcome, ...partial, threadId };
 }
 

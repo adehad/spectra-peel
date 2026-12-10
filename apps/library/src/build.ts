@@ -30,7 +30,19 @@ import {
   type Track,
 } from "./manifest";
 import { safeFileName } from "./names";
+import { loadOrt, type OrtLoader } from "./ort";
 import { renameReplacing } from "./replace";
+import {
+  chainFailures,
+  effectiveInput,
+  resolvedStageKey,
+  stageRunNeeded,
+  type AudioStage,
+  type AudioStageName,
+  type ChainContext,
+  type StageProgress,
+  type StageStep,
+} from "./stages";
 import { writeTags } from "./tagger";
 
 export const LOUDNESS_TARGET = -16;
@@ -140,13 +152,25 @@ export function within(dir: string, path: string): boolean {
 export type LoadedTemplates = Awaited<ReturnType<typeof loadTemplates>>;
 
 /** Flags that analysis and builds set, and so the only ones a job result may change. */
-export const PIPELINE_FLAGS = ["edits-stale", "loudness-capped", "limited", "silent", "peak-over"] as const;
+export const PIPELINE_FLAGS = [
+  "edits-stale",
+  "loudness-capped",
+  "limited",
+  "silent",
+  "peak-over",
+  "stage-failed",
+  "stages-unavailable",
+] as const;
 
 export interface BuildContext {
   manifest: Manifest;
   paths: Paths;
   templates: LoadedTemplates;
   log?: (message: string) => void;
+  /** Audio stages in build order; tests pass their own, everything else takes the default. */
+  stages?: readonly AudioStage[];
+  ort?: OrtLoader;
+  progress?: (event: StageProgress) => void;
 }
 
 export const libraryDir = (paths: Paths): string => join(paths.out, "library");
@@ -281,8 +305,37 @@ export async function analyseTrack(
   return analysis;
 }
 
-/** What a build key reads besides the track: the folders and the chime templates. */
-export type KeyContext = Pick<BuildContext, "paths" | "templates">;
+/** What a build key reads besides the track: the folders, the chime templates and the audio stages. */
+export type KeyContext = Pick<BuildContext, "paths" | "templates" | "stages">;
+
+/** The audio stages a context runs: its own, else the default. */
+const stagesOf = (ctx: Pick<BuildContext, "stages">): readonly AudioStage[] => ctx.stages ?? [];
+
+/** Whether any audio stage is on for this track, so a caller runs its `stages` job before its build. */
+export const audioStagesOn = (track: Track, ctx: Pick<BuildContext, "stages"> = {}): boolean =>
+  stagesOf(ctx).some((stage) => stage.enabled(track));
+
+/**
+ * Whether a build would run an audio stage that has no output yet. A caller that runs `stages` jobs in a
+ * model lane runs one first only when this holds, so a track whose outputs are cached never waits on the lane.
+ */
+export async function stagesPending(
+  track: Track,
+  ctx: Pick<BuildContext, "paths" | "stages">,
+): Promise<boolean> {
+  if (!audioStagesOn(track, ctx)) return false;
+  const input = inputPath(track, ctx.paths);
+  return stageRunNeeded(track, { file: input, key: await stamp(input) }, stagesOf(ctx), ctx.paths.out);
+}
+
+/** One line per enabled audio stage that failed under the track's current settings and analysed input. */
+export function stageFailures(track: Track, ctx: Pick<BuildContext, "stages"> = {}): string[] {
+  const inputStamp = track.analysis?.inputStamp;
+  if (inputStamp === undefined) return [];
+  return chainFailures(track, inputStamp, stagesOf(ctx)).map(
+    ({ stage, error }) => `${stage} failed: ${error}`,
+  );
+}
 
 /** One processing stage's part of the build key; `undefined` when the stage is off, so it adds nothing. */
 export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyContext) => unknown;
@@ -294,7 +347,10 @@ export type StageKeyPart = (track: Track, analysis: Analysis, ctx: KeyContext) =
 export const levellerKeyPart: StageKeyPart = (track) =>
   track.stages.leveller ? { version: LEVELLER_VERSION, ...levellerParams(track) } : undefined;
 
-const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = { leveller: levellerKeyPart };
+const STAGE_KEY_PARTS: Readonly<Record<string, StageKeyPart>> = {
+  input: (track, analysis, ctx) => resolvedStageKey(track, analysis.inputStamp, stagesOf(ctx)) ?? undefined,
+  leveller: levellerKeyPart,
+};
 
 function stageKeyParts(track: Track, analysis: Analysis, ctx: KeyContext): Record<string, unknown> {
   const parts: Record<string, unknown> = {};
@@ -376,6 +432,33 @@ function levelFor(
   });
 }
 
+function chainContext(ctx: BuildContext, force: boolean, until?: AudioStageName): ChainContext {
+  return {
+    outDir: ctx.paths.out,
+    stages: stagesOf(ctx),
+    ort: ctx.ort ?? loadOrt,
+    force,
+    log: ctx.log ?? (() => undefined),
+    progress: ctx.progress ?? (() => undefined),
+    ...(until === undefined ? {} : { until }),
+  };
+}
+
+/** Runs the audio stages a build would, without building. */
+export async function precomputeStages(
+  track: Track,
+  ctx: BuildContext,
+  force: boolean,
+  until?: AudioStageName,
+): Promise<StageStep> {
+  const analysis = await analyseTrack(track, ctx.paths, ctx.templates);
+  return effectiveInput(
+    track,
+    { file: inputPath(track, ctx.paths), key: analysis.inputStamp, durationSec: inputDuration(track) },
+    chainContext(ctx, force, until),
+  );
+}
+
 /**
  * Records the leveller result of a finished build, or drops it when the build was not levelled. Only a
  * build that wrote its output calls this, so the recorded envelope is always the one the output was built
@@ -413,18 +496,26 @@ export async function buildTrack(
     return "unchanged";
   }
 
+  // Build `--force` re-encodes but reuses cached stage outputs; only `stages run --force` reruns them.
+  const source = await effectiveInput(
+    track,
+    { file: input, key: analysis.inputStamp, durationSec: inputDuration(track) },
+    chainContext(ctx, false),
+  );
+  // A stage that failed during this build changes the input part, so the key is taken again.
+  const builtKey = await buildKeyFor(track, ctx, analysis);
   for (const duck of skipped)
     ctx.log?.(`${track.id}: duck ${duck.eventId} lies outside the trim and was skipped`);
   const ducks = kept.length === 0 ? undefined : new DuckEnvelope(kept, trim.startSec, PCM_RATE);
   const levelling = track.stages.leveller ? levellerParams(track) : undefined;
-  const levelled = await levelFor(track, paths, input, analysis.inputStamp, trim, levelling);
+  const levelled = await levelFor(track, paths, source.file, source.key, trim, levelling);
   const leveller = levelled?.gain;
   const shaping = shapingStage(leveller, ducks, 0);
   const sameRegion = trim.startSec === analysis.trim.startSec && trim.endSec === analysis.trim.endSec;
   const measured =
-    shaping === undefined && sameRegion
+    shaping === undefined && sameRegion && source.file === input
       ? analysisLoudness(analysis)
-      : await measureLoudness(input, trim, shaping);
+      : await measureLoudness(source.file, trim, shaping);
   const silent = !Number.isFinite(measured.integrated);
   const plan: LoudnessPlan =
     track.stages.loudness && !silent ? loudnessPlan(measured) : { gainDb: 0, capped: false };
@@ -440,6 +531,9 @@ export async function buildTrack(
   // this fails the build instead of letting two encoders write one file.
   await rm(part, { force: true });
   const lengthSec = trim.endSec - trim.startSec;
+  const channels = Math.max(1, Math.min(track.info.channels, 2));
+  // Stage outputs are always stereo, so a mono source is mixed back to mono.
+  const encodeChannels = source.file === input ? {} : { channels };
   let outputPeaks = new PeaksBuilder();
   try {
     const done = await encodeWithPeakCheck(
@@ -447,13 +541,13 @@ export async function buildTrack(
       async (settings) => {
         const stage = shapingStage(leveller, ducks, settings.gainDb);
         if (stage === undefined) {
-          await encodeOpus({ input, output: part, trim, ...settings });
+          await encodeOpus({ input: source.file, output: part, trim, ...encodeChannels, ...settings });
         } else {
           await encodeOpusFromPcm({
-            input,
+            input: source.file,
             output: part,
             trim,
-            channels: Math.max(1, Math.min(track.info.channels, 2)),
+            channels,
             stage,
             ...(settings.limitDbfs === undefined ? {} : { limitDbfs: settings.limitDbfs }),
           });
@@ -468,12 +562,12 @@ export async function buildTrack(
     const outputLufs = Number.isFinite(final.integrated) ? final.integrated : null;
     writeTags(part, vorbisTags(track, final.integrated), art);
     await renameReplacing(part, output);
-    await saveOutputPeaks(paths.out, track.id, key, outputPeaks.finish());
+    await saveOutputPeaks(paths.out, track.id, builtKey, outputPeaks.finish());
     setFlag(track, "peak-over", done.over);
-    recordLeveller(track, levelled?.result, key);
+    recordLeveller(track, levelled?.result, builtKey);
     track.result = {
       output: relative,
-      key,
+      key: builtKey,
       trim,
       inputLufs: silent ? null : measured.integrated,
       gainDb: silent || outputLufs === null ? done.settings.gainDb : outputLufs - measured.integrated,

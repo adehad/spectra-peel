@@ -1,4 +1,5 @@
 import { Worker } from "node:worker_threads";
+import type { StageProgress } from "./stages";
 import {
   TrackJobError,
   failedReply,
@@ -53,8 +54,10 @@ export const inlineWorker: SpawnWorker = () => {
   return {
     post: (message) => {
       const { id } = message;
-      running = runTrackJob(structuredClone(message), (line) =>
-        listener({ type: "progress", id, line }),
+      running = runTrackJob(
+        structuredClone(message),
+        (line) => listener({ type: "progress", id, line }),
+        (progress) => listener({ type: "stage-progress", id, progress }),
       ).then(
         (output) => listener({ type: "done", id, output }),
         (error: unknown) => listener(failedReply(id, error)),
@@ -71,6 +74,7 @@ export const inlineWorker: SpawnWorker = () => {
 interface Pending {
   message: JobMessage;
   log: (line: string) => void;
+  progress: (event: StageProgress) => void;
   resolve: (output: TrackOutput) => void;
   reject: (error: Error) => void;
 }
@@ -101,10 +105,15 @@ export class TrackWorkers {
     this.spawn = spawn;
   }
 
-  run(job: TrackJob, setup: WorkerSetup, log: (line: string) => void = ignore): Promise<TrackOutput> {
+  run(
+    job: TrackJob,
+    setup: WorkerSetup,
+    log: (line: string) => void = ignore,
+    progress: (event: StageProgress) => void = ignore,
+  ): Promise<TrackOutput> {
     if (this.closed) return Promise.reject(closedError());
     return new Promise((resolve, reject) => {
-      this.queue.push({ message: { id: this.nextId++, job, ...setup }, log, resolve, reject });
+      this.queue.push({ message: { id: this.nextId++, job, ...setup }, log, progress, resolve, reject });
       this.dispatch();
     });
   }
@@ -141,6 +150,10 @@ export class TrackWorkers {
     if (pending === undefined || reply.id !== pending.message.id) return;
     if (reply.type === "progress") {
       pending.log(reply.line);
+      return;
+    }
+    if (reply.type === "stage-progress") {
+      pending.progress(reply.progress);
       return;
     }
     slot.job = undefined;

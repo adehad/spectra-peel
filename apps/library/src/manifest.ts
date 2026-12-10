@@ -88,8 +88,18 @@ export interface LevellerResult {
 }
 
 /** Pipeline-owned: written by stage runs and builds only, never bumps `rev`. */
+export interface StageResult {
+  key: string;
+  /** Relative to the output root; "" when the stage passed its input through or failed. */
+  file: string;
+  seconds: number;
+  device: string;
+  error?: string;
+}
+
 export interface StageResults {
   leveller?: LevellerResult;
+  denoise?: StageResult;
 }
 
 export const MAQAM_FAMILIES = [

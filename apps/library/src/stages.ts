@@ -2,10 +2,12 @@ import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { basename, join } from "node:path";
+import { MODELS, type ModelId } from "@spectra-peel/engine";
 import {
   LEVELLER_DEFAULTS,
   bumpRev,
   levellerParams,
+  setFlag,
   type LevellerParams,
   type LevellerSpeed,
   type Manifest,
@@ -13,6 +15,7 @@ import {
   type Stages,
   type Track,
 } from "./manifest";
+import type { OrtLoader, OrtNode } from "./ort";
 
 export const stagesRoot = (outDir: string): string => join(outDir, "stages");
 
@@ -35,8 +38,12 @@ export function stageKey(
 
 /** File names under `stages/<id>/` that the track's results still use. */
 export function stageNames(track: Track): string[] {
-  const leveller = track.stageResults?.leveller;
-  return leveller === undefined ? [] : [basename(leveller.envelope)];
+  const r = track.stageResults;
+  if (r === undefined) return [];
+  const names: string[] = [];
+  if (r.leveller !== undefined) names.push(basename(r.leveller.envelope));
+  if (r.denoise !== undefined && r.denoise.file !== "") names.push(basename(r.denoise.file));
+  return names;
 }
 
 /**
@@ -178,4 +185,231 @@ export function formatStages(track: Track): string {
     `denoise ${on("denoise")}`,
     `singerSplit ${on("singerSplit")}`,
   ].join(", ");
+}
+
+export type AudioStageName = "denoise";
+export const AUDIO_STAGE_NAMES: readonly AudioStageName[] = ["denoise"];
+export const isAudioStageName = (value: string): value is AudioStageName =>
+  AUDIO_STAGE_NAMES.some((n) => n === value);
+
+/** A file on the input timeline, and the key that names its contents. */
+export interface StageStep {
+  file: string;
+  key: string;
+}
+
+export interface StageInput extends StageStep {
+  durationSec: number;
+}
+
+export interface StageRunContext {
+  track: Track;
+  outDir: string;
+  input: StageInput;
+  key: string;
+  ort: OrtNode;
+  progress: (fraction: number) => void;
+  log: (message: string) => void;
+}
+
+/** A stage that turns the whole input timeline into a new audio file of the same length. */
+export interface AudioStage {
+  readonly name: AudioStageName;
+  readonly version: number;
+  readonly models: readonly ModelId[];
+  /** Flags the stage sets; cleared while it is off. */
+  readonly flags: readonly string[];
+  enabled(track: Track): boolean;
+  params(track: Track): unknown;
+  cached(track: Track, key: string, input: StageStep, outDir: string): Promise<StageStep | undefined>;
+  run(ctx: StageRunContext): Promise<StageStep>;
+  failed(track: Track, key: string, message: string, seconds: number): void;
+}
+
+export interface StageProgress {
+  id: string;
+  stage: AudioStageName;
+  fraction: number;
+  etaSeconds: number | null;
+}
+
+export interface ChainContext {
+  outDir: string;
+  stages: readonly AudioStage[];
+  ort: OrtLoader;
+  force: boolean;
+  log: (message: string) => void;
+  progress: (event: StageProgress) => void;
+  /** Stop after this stage. */
+  until?: AudioStageName;
+}
+
+const keyFor = (stage: AudioStage, track: Track, prevKey: string): string =>
+  stageKey(
+    stage.name,
+    stage.version,
+    prevKey,
+    stage.params(track),
+    stage.models.map((id) => MODELS[id].sha256),
+  );
+
+const failedUnder = (track: Track, stage: AudioStage, key: string): string | undefined => {
+  const prior = track.stageResults?.[stage.name];
+  return prior?.key === key ? prior.error : undefined;
+};
+
+/**
+ * The effective input's key as the recorded stage results stand: a stage that failed under its chained key
+ * passes its input's key on, as `effectiveInput` does. Null when no audio stage is on.
+ */
+export function resolvedStageKey(
+  track: Track,
+  inputStamp: string,
+  stages: readonly AudioStage[],
+): string | null {
+  let key: string | null = null;
+  for (const stage of stages) {
+    if (!stage.enabled(track)) continue;
+    const prev: string = key ?? inputStamp;
+    const next = keyFor(stage, track, prev);
+    key = failedUnder(track, stage, next) === undefined ? next : prev;
+  }
+  return key;
+}
+
+/**
+ * Runs one job at a time, whatever the callers' concurrency. It holds only within one thread: a caller that
+ * hands tracks to several worker threads runs their `stages` jobs through one lane of its own.
+ */
+export class ModelLane {
+  private tail: Promise<unknown> = Promise.resolve();
+
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.tail.then(work, work);
+    this.tail = next.catch(() => undefined);
+    return next;
+  }
+}
+
+/**
+ * Whether `effectiveInput` would run a stage on `input`: an enabled stage with neither an output nor a failure
+ * recorded under its chained key. A caller that runs stages in a lane of its own skips the lane when not.
+ */
+export async function stageRunNeeded(
+  track: Track,
+  input: StageStep,
+  stages: readonly AudioStage[],
+  outDir: string,
+): Promise<boolean> {
+  let step = input;
+  for (const stage of stages) {
+    if (!stage.enabled(track)) continue;
+    const key = keyFor(stage, track, step.key);
+    if (failedUnder(track, stage, key) !== undefined) continue;
+    const cached = await stage.cached(track, key, step, outDir);
+    if (cached === undefined) return true;
+    step = cached;
+  }
+  return false;
+}
+
+/** Each enabled stage whose result under its chained key is a failure, with its message. */
+export function chainFailures(
+  track: Track,
+  inputStamp: string,
+  stages: readonly AudioStage[],
+): { stage: AudioStageName; error: string }[] {
+  const failures: { stage: AudioStageName; error: string }[] = [];
+  let key = inputStamp;
+  for (const stage of stages) {
+    if (!stage.enabled(track)) continue;
+    const next = keyFor(stage, track, key);
+    const error = failedUnder(track, stage, next);
+    if (error === undefined) key = next;
+    else failures.push({ stage: stage.name, error });
+  }
+  return failures;
+}
+
+const modelLane = new ModelLane();
+
+async function runStage(
+  stage: AudioStage,
+  track: Track,
+  key: string,
+  input: StageInput,
+  ort: OrtNode,
+  ctx: ChainContext,
+): Promise<StageStep> {
+  return modelLane.run(async () => {
+    const started = performance.now();
+    const elapsed = (): number => (performance.now() - started) / 1000;
+    const progress = (fraction: number): void => {
+      const eta = fraction > 0.05 ? (elapsed() / fraction) * (1 - fraction) : null;
+      ctx.progress({ id: track.id, stage: stage.name, fraction, etaSeconds: eta });
+    };
+    try {
+      return await stage.run({ track, outDir: ctx.outDir, input, key, ort, progress, log: ctx.log });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      stage.failed(track, key, message, Math.round(elapsed() * 10) / 10);
+      setFlag(track, "stage-failed", true);
+      ctx.log(`${track.id}: ${stage.name} failed, building from its input: ${message}`);
+      return { file: input.file, key: input.key };
+    }
+  });
+}
+
+const UNAVAILABLE = "onnxruntime-node has no build for this platform";
+
+/**
+ * The output of the last enabled audio stage, running any whose output is missing or stale. A stage
+ * that fails, or cannot run on this platform, is skipped and its input passes on. Either is recorded as a
+ * failure under its key and not retried under that key unless `force` is set.
+ */
+export async function effectiveInput(track: Track, input: StageInput, ctx: ChainContext): Promise<StageStep> {
+  setFlag(track, "stage-failed", false);
+  setFlag(track, "stages-unavailable", false);
+  let step: StageStep = { file: input.file, key: input.key };
+  let ort: OrtNode | null | undefined;
+  for (const stage of ctx.stages) {
+    if (!stage.enabled(track)) {
+      for (const flag of stage.flags) setFlag(track, flag, false);
+    } else {
+      const key = keyFor(stage, track, step.key);
+      const failure = failedUnder(track, stage, key);
+      if (!ctx.force && failure !== undefined) {
+        setFlag(track, failure === UNAVAILABLE ? "stages-unavailable" : "stage-failed", true);
+        ctx.log(`${track.id}: ${stage.name} failed before with these settings and is skipped: ${failure}`);
+      } else {
+        const cached = ctx.force ? undefined : await stage.cached(track, key, step, ctx.outDir);
+        if (cached !== undefined) {
+          step = cached;
+        } else {
+          ort ??= await ctx.ort();
+          if (ort === null) {
+            stage.failed(track, key, UNAVAILABLE, 0);
+            setFlag(track, "stages-unavailable", true);
+            ctx.log(`${track.id}: ${stage.name} is skipped: ${UNAVAILABLE}`);
+          } else {
+            step = await runStage(stage, track, key, { ...step, durationSec: input.durationSec }, ort, ctx);
+          }
+        }
+      }
+    }
+    if (stage.name === ctx.until) break;
+  }
+  return step;
+}
+
+/** The output of the last enabled audio stage that wrote one, relative to the output root; undefined when the input passes through. */
+export function effectiveStageFile(track: Track): string | undefined {
+  let file: string | undefined;
+  for (const name of AUDIO_STAGE_NAMES) {
+    const result = track.stageResults?.[name];
+    if (track.stages[name] && result !== undefined && result.error === undefined && result.file !== "") {
+      file = result.file;
+    }
+  }
+  return file;
 }

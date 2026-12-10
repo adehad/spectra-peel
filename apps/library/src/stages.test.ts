@@ -58,6 +58,12 @@ describe("pruneStages", () => {
         maxDb: 0,
         buildKey: "b",
       },
+      denoise: {
+        key: "eeeeeeeeeeee2222",
+        file: "stages/keep/denoise-eeeeeeeeeeee.flac",
+        seconds: 1,
+        device: "cpu",
+      },
     };
     const dropped = track("dropped");
     dropped.excluded = true;
@@ -68,16 +74,22 @@ describe("pruneStages", () => {
     write("stages/keep/leveller-aaaaaaaaaaaa.f32");
     write("stages/keep/leveller-bbbbbbbbbbbb.f32");
     write("stages/keep/leveller-aaaaaaaaaaaa.f32.123.part");
+    write("stages/keep/denoise-eeeeeeeeeeee.flac");
+    write("stages/keep/denoise-ffffffffffff.flac");
+    write("stages/keep/denoise-eeeeeeeeeeee.123.part.flac");
     write("stages/dropped/leveller-cccccccccccc.f32");
     write("stages/gone/leveller-dddddddddddd.f32");
     const removed = await pruneStages(newManifest([keep, dropped]), out);
     expect(removed.toSorted()).toEqual([
       "stages/dropped",
       "stages/gone",
+      "stages/keep/denoise-eeeeeeeeeeee.123.part.flac",
+      "stages/keep/denoise-ffffffffffff.flac",
       "stages/keep/leveller-aaaaaaaaaaaa.f32.123.part",
       "stages/keep/leveller-bbbbbbbbbbbb.f32",
     ]);
     expect(existsSync(join(out, "stages/keep/leveller-aaaaaaaaaaaa.f32"))).toBe(true);
+    expect(existsSync(join(out, "stages/keep/denoise-eeeeeeeeeeee.flac"))).toBe(true);
   });
 
   it("does nothing without a stages folder", async () => {

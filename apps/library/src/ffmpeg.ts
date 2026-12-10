@@ -1,10 +1,12 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, type ChildProcess, type ChildProcessByStdio } from "node:child_process";
 import { once } from "node:events";
+import { rm } from "node:fs/promises";
 import { basename, extname } from "node:path";
-import { Transform } from "node:stream";
+import { Transform, type Readable, type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { LoudnessMeter, type LoudnessResult } from "@spectra-peel/engine";
 import { FFMPEG, FFPROBE } from "./bins";
+import { renameReplacing } from "./replace";
 
 export const COVER_SIZE = 600;
 export const OPUS_BITRATE = "160k";
@@ -289,6 +291,8 @@ export async function encodeOpus(req: {
   gainDb: number;
   /** Peak limit in dBFS applied after the gain. alimiter works on sample peaks, not true peaks. */
   limitDbfs?: number;
+  /** Mixes to this many channels; the input's own count when absent. */
+  channels?: number;
 }): Promise<void> {
   requireOpus(req.output);
   const filters = opusFilters({
@@ -316,6 +320,7 @@ export async function encodeOpus(req: {
       "-1",
       "-af",
       filters,
+      ...(req.channels === undefined ? [] : ["-ac", String(req.channels)]),
       ...OPUS_ARGS,
       req.output,
     ],
@@ -459,5 +464,160 @@ async function encoderFailure(encoderExit: Promise<void>, pipeError: unknown): P
     return pipeError;
   } catch (exitError) {
     return exitError instanceof ExitError ? exitError : pipeError;
+  }
+}
+
+/** A stream's chunks, pausing it while the consumer works. */
+async function* readChunks(stream: Readable): AsyncGenerator<Buffer> {
+  const queue: Buffer[] = [];
+  const state: { ended: boolean; failure: Error | undefined; wake: (() => void) | undefined } = {
+    ended: false,
+    failure: undefined,
+    wake: undefined,
+  };
+  const notify = (): void => {
+    const wake = state.wake;
+    state.wake = undefined;
+    wake?.();
+  };
+  stream.on("data", (chunk: Buffer) => {
+    queue.push(chunk);
+    stream.pause();
+    notify();
+  });
+  stream.on("end", () => {
+    state.ended = true;
+    notify();
+  });
+  stream.on("error", (error: Error) => {
+    state.failure = error;
+    notify();
+  });
+  for (;;) {
+    const chunk = queue.shift();
+    if (chunk !== undefined) {
+      if (queue.length === 0) stream.resume();
+      yield chunk;
+      continue;
+    }
+    if (state.failure !== undefined) throw state.failure;
+    if (state.ended) return;
+    await new Promise<void>((resolve) => {
+      state.wake = resolve;
+    });
+  }
+}
+
+/** The whole file as float blocks; the decoder waits while the consumer is busy. */
+export async function* pcmBlocks(
+  path: string,
+  channels: number,
+  rate: number,
+): AsyncGenerator<Float32Array[]> {
+  const child = spawn(
+    FFMPEG,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-i",
+      path,
+      "-vn",
+      "-f",
+      "f32le",
+      "-ac",
+      String(channels),
+      "-ar",
+      String(rate),
+      "-",
+    ],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  const done = exited(child);
+  void done.catch(() => undefined);
+  const split = frameSplitter(channels);
+  try {
+    for await (const chunk of readChunks(child.stdout)) {
+      const planes = split(chunk);
+      if ((planes[0]?.length ?? 0) > 0) yield planes;
+    }
+    await done;
+  } finally {
+    await stop(child);
+  }
+}
+
+/** `x.flac` becomes `x.<pid>.part.flac`, so ffmpeg still picks the format from the extension. */
+function partOf(file: string): string {
+  const ext = extname(file);
+  if (ext === "") throw new Error(`${file} needs an extension for ffmpeg to pick its format`);
+  return `${file.slice(0, -ext.length)}.${process.pid}.part${ext}`;
+}
+
+/**
+ * Encodes the 48 kHz float blocks written to it into `file`; `write` waits while the encoder catches up.
+ * The file appears under its name only once `finish` succeeds, so a reader never sees half of it.
+ */
+export class PcmSink {
+  private readonly child: ChildProcessByStdio<Writable, null, Readable>;
+  private readonly done: Promise<void>;
+  private readonly channels: number;
+  private readonly file: string;
+  private readonly part: string;
+
+  constructor(file: string, channels: number) {
+    this.channels = channels;
+    this.file = file;
+    this.part = partOf(file);
+    this.child = spawn(
+      FFMPEG,
+      [
+        "-nostdin",
+        "-v",
+        "error",
+        "-y",
+        "-f",
+        "f32le",
+        "-ar",
+        String(PCM_RATE),
+        "-ac",
+        String(channels),
+        "-i",
+        "pipe:0",
+        "-c:a",
+        "flac",
+        // ffmpeg's FLAC encoder stores s32 input as 24 bits per sample.
+        "-sample_fmt",
+        "s32",
+        this.part,
+      ],
+      { stdio: ["pipe", "ignore", "pipe"] },
+    );
+    this.child.stdin.on("error", () => undefined);
+    this.done = exited(this.child);
+    void this.done.catch(() => undefined);
+  }
+
+  async write(planes: readonly Float32Array[]): Promise<void> {
+    if ((planes[0]?.length ?? 0) === 0) return;
+    const bytes = interleave(planes, this.channels);
+    if (!this.child.stdin.write(new Uint8Array(bytes.buffer))) {
+      await Promise.race([once(this.child.stdin, "drain"), this.done]);
+    }
+  }
+
+  async finish(): Promise<void> {
+    this.child.stdin.end();
+    try {
+      await this.done;
+      await renameReplacing(this.part, this.file);
+    } finally {
+      await rm(this.part, { force: true });
+    }
+  }
+
+  abort(): void {
+    this.child.kill();
+    void this.done.catch(() => undefined).then(() => rm(this.part, { force: true }).catch(() => undefined));
   }
 }

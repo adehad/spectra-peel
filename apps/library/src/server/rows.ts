@@ -2,14 +2,23 @@ import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { buildKeyFor, libraryDir, type LoadedTemplates, type Paths } from "../build";
 import type { Track } from "../manifest";
+import type { WorkerSetup } from "../track-work";
 import { stageStatuses } from "./stage-status";
 import { eventStatuses, type BuildState, type TrackRow, type TracksResponse } from "./wire";
+
+/** What the server's builds and its build state run with, so the two agree on every build key. */
+export function serverSetup(paths: Paths, templates: LoadedTemplates): Required<WorkerSetup> {
+  // No stages job or model lane here, so a build must not run a model on every worker thread at once.
+  return { paths, templates, stages: [] };
+}
 
 async function buildState(track: Track, paths: Paths, templates: LoadedTemplates): Promise<BuildState> {
   if (track.buildError !== undefined) return "failed";
   const { result, analysis } = track;
   if (result === undefined || analysis === undefined) return "stale";
-  return (await buildKeyFor(track, { paths, templates }, analysis)) === result.key ? "built" : "stale";
+  return (await buildKeyFor(track, serverSetup(paths, templates), analysis)) === result.key
+    ? "built"
+    : "stale";
 }
 
 function trackRow(track: Track, state: BuildState): TrackRow {

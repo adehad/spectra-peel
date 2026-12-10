@@ -1,4 +1,13 @@
-import { copyFileSync, existsSync, mkdtempSync, renameSync, rmSync, unlinkSync } from "node:fs";
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -10,6 +19,8 @@ import {
   encodeOpus,
   encodeOpusFromPcm,
   measureLoudness,
+  PcmSink,
+  pcmBlocks,
   probe,
   streamPcm,
 } from "./ffmpeg";
@@ -254,5 +265,64 @@ describe("ffmpeg helpers", () => {
         gainDb: 0,
       }),
     ).rejects.toThrow(".opus");
+  });
+});
+
+async function readStereo(file: string): Promise<Float32Array[]> {
+  const left: number[] = [];
+  const right: number[] = [];
+  for await (const planes of pcmBlocks(file, 2, 48_000)) {
+    left.push(...(planes[0] ?? []));
+    right.push(...(planes[1] ?? []));
+  }
+  return [Float32Array.from(left), Float32Array.from(right)];
+}
+
+describe("PcmSink and pcmBlocks", () => {
+  const sine = Float32Array.from(
+    { length: 48_000 },
+    (_, i) => 0.5 * Math.sin((2 * Math.PI * 440 * i) / 48_000),
+  );
+
+  it("writes 24-bit FLAC within one 24-bit step", async () => {
+    const file = join(dir, "sink.flac");
+    const sink = new PcmSink(file, 2);
+    await sink.write([sine, sine]);
+    await sink.finish();
+    const [left] = await readStereo(file);
+    expect(left?.length).toBe(sine.length);
+    let worst = 0;
+    for (let i = 0; i < sine.length; i++)
+      worst = Math.max(worst, Math.abs((left?.[i] ?? 0) - (sine[i] ?? 0)));
+    expect(worst).toBeLessThanOrEqual(2 ** -23);
+  });
+
+  it("rejects when the encoder cannot write", async () => {
+    const sink = new PcmSink(join(dir, "missing-folder", "x.flac"), 2);
+    await expect(sink.finish()).rejects.toThrow("ffmpeg exited with");
+  });
+
+  it("writes through a part file and leaves only the output", async () => {
+    const folder = join(dir, "sink-part");
+    mkdirSync(folder);
+    const sink = new PcmSink(join(folder, "x.flac"), 2);
+    await sink.write([sine, sine]);
+    await sink.finish();
+    expect(readdirSync(folder)).toEqual(["x.flac"]);
+  });
+
+  it("releases the input once the consumer stops after the first block", async () => {
+    const file = join(dir, "abandoned.flac");
+    execFileSync(FFMPEG, ["-v", "error", "-f", "lavfi", "-i", "sine=duration=60", "-ac", "2", file]);
+    for await (const planes of pcmBlocks(file, 2, 48_000)) {
+      expect(planes[0]?.length).toBeGreaterThan(0);
+      break;
+    }
+    renameSync(file, `${file}.moved`);
+    unlinkSync(`${file}.moved`);
+  });
+
+  it("refuses an output with no extension, which leaves ffmpeg no format", () => {
+    expect(() => new PcmSink(join(dir, "no-extension"), 2)).toThrow("needs an extension");
   });
 });

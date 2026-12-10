@@ -13,7 +13,11 @@ port.on("message", (value: unknown) => {
     return;
   }
   const { id } = value;
-  void runTrackJob(value, (line) => send({ type: "progress", id, line })).then(
+  void runTrackJob(
+    value,
+    (line) => send({ type: "progress", id, line }),
+    (progress) => send({ type: "stage-progress", id, progress }),
+  ).then(
     (output) => send({ type: "done", id, output }),
     (error: unknown) => send(failedReply(id, error)),
   );

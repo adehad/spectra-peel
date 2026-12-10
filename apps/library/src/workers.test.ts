@@ -9,6 +9,7 @@ import {
   type WorkerReply,
   type WorkerSetup,
 } from "./track-work";
+import type { StageProgress } from "./stages";
 import { TrackWorkers, type WorkerPort } from "./workers";
 
 class FakePort implements WorkerPort {
@@ -152,5 +153,17 @@ describe("TrackWorkers", () => {
     expect((await settled).map((s) => s.status)).toEqual(["rejected", "rejected"]);
     expect(port(0).terminated).toBe(true);
     await expect(workers.run(JOB, SETUP)).rejects.toThrow("closed");
+  });
+
+  it("hands stage progress to the job's progress callback", async () => {
+    const { spawn, port } = spawner();
+    const workers = new TrackWorkers(1, spawn);
+    const seen: StageProgress[] = [];
+    const run = workers.run(JOB, SETUP, undefined, (e) => seen.push(e));
+    const progress: StageProgress = { id: "t", stage: "denoise", fraction: 0.5, etaSeconds: 10 };
+    port(0).send({ type: "stage-progress", id: port(0).current, progress });
+    port(0).send({ type: "done", id: port(0).current, output: OUTPUT });
+    await run;
+    expect(seen).toEqual([progress]);
   });
 });

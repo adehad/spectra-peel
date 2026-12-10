@@ -19,8 +19,11 @@ import {
   loudnessPlan,
   templatesDir,
   pool,
+  precomputeStages,
   pruneStale,
   shapingStage,
+  stageFailures,
+  stagesPending,
   stamp,
   vorbisTags,
   within,
@@ -34,6 +37,7 @@ import { LEVELLER_VERSION, LevellerGain } from "./leveller";
 import { DEFAULT_STAGES, LEVELLER_DEFAULTS, newManifest, type Manifest, type Track } from "./manifest";
 import { initialTrack } from "./scan";
 import { pruneStages } from "./stages";
+import { halvingStage } from "./testing/stages";
 import { removeTemp } from "./testing/temp";
 
 const overridePeak = vi.hoisted(() => ({ dbtp: undefined as number | undefined }));
@@ -774,6 +778,115 @@ describe("leveller in the build", () => {
     await buildTrack(track, ctx(newManifest([track]), p));
     expect(track.stageResults?.leveller).toBeDefined();
     expect((await probe(fileFor(p, track))).channels).toBe(1);
+  });
+});
+
+describe("audio stages in the build", () => {
+  it("builds from the effective input and rebuilds when a stage turns on", async () => {
+    const plainOut = isolated("out-stage-plain");
+    const stagedOut = isolated("out-stage-on");
+    const plain = await duckTrack();
+    const staged = await duckTrack();
+    staged.stages.denoise = true;
+    const { stage } = halvingStage();
+    await buildTrack(plain, { ...ctx(newManifest([plain]), plainOut), stages: [stage] });
+    const m = newManifest([staged]);
+    await buildTrack(staged, { ...ctx(m, stagedOut), stages: [stage] });
+    expect(
+      (await rmsDb(fileFor(plainOut, plain), 1, 2.5)) - (await rmsDb(fileFor(stagedOut, staged), 1, 2.5)),
+    ).toBeCloseTo(6, 0);
+    expect(plain.result?.key).not.toBe(staged.result?.key);
+    expect(await buildTrack(staged, { ...ctx(m, stagedOut), stages: [stage] })).toBe("unchanged");
+  });
+
+  it("keeps a mono source mono when it builds from a stereo stage output", async () => {
+    const p = isolated("out-stage-mono");
+    const track = await duckTrack("Dhikr/D/02 Mono.wav");
+    track.stages.denoise = true;
+    await buildTrack(track, { ...ctx(newManifest([track]), p), stages: [halvingStage().stage] });
+    expect(track.stageResults?.denoise?.file).toMatch(/\.flac$/);
+    expect((await probe(fileFor(p, track))).channels).toBe(1);
+  });
+
+  it("finishes the build without model stages where the runtime is missing", async () => {
+    const p = isolated("out-stage-unavailable");
+    const track = await duckTrack();
+    track.stages.denoise = true;
+    const { stage } = halvingStage();
+    const outcome = await buildTrack(track, {
+      ...ctx(newManifest([track]), p),
+      stages: [stage],
+      ort: () => Promise.resolve(null),
+    });
+    expect(outcome).toBe("built");
+    expect(track.flags).toContain("stages-unavailable");
+    expect(
+      await buildTrack(track, {
+        ...ctx(newManifest([track]), p),
+        stages: [stage],
+        ort: () => Promise.resolve(null),
+      }),
+    ).toBe("unchanged");
+  });
+
+  it("builds from a failed stage's output once `stages run --force` reruns it", async () => {
+    const p = isolated("out-stage-recover");
+    const track = await duckTrack();
+    track.stages.denoise = true;
+    const { stage, setFailing } = halvingStage(true);
+    const staged = { ...ctx(newManifest([track]), p), stages: [stage] };
+    expect(await buildTrack(track, staged)).toBe("built");
+    expect(track.flags).toContain("stage-failed");
+    expect(await buildTrack(track, staged)).toBe("unchanged");
+    const raw = await rmsDb(fileFor(p, track), 1, 2.5);
+    setFailing(false);
+    await precomputeStages(track, staged, true);
+    expect(track.stageResults?.denoise?.error).toBeUndefined();
+    expect(await buildTrack(track, staged)).toBe("built");
+    expect(track.flags).not.toContain("stage-failed");
+    expect(raw - (await rmsDb(fileFor(p, track), 1, 2.5))).toBeCloseTo(6, 0);
+    expect(await buildTrack(track, staged)).toBe("unchanged");
+  });
+
+  it("names a stage that failed under the current settings, and none once it is off", async () => {
+    const p = isolated("out-stage-failures");
+    const track = await duckTrack();
+    track.stages.denoise = true;
+    const { stage } = halvingStage(true);
+    const staged = { ...ctx(newManifest([track]), p), stages: [stage] };
+    await buildTrack(track, staged);
+    expect(stageFailures(track, staged)).toEqual(["denoise failed: halving failed"]);
+    track.stageParams = { denoise: { limitDb: 6 } };
+    expect(stageFailures(track, staged)).toEqual([]);
+    track.stages.denoise = false;
+    expect(stageFailures(track, staged)).toEqual([]);
+  });
+
+  it("has stages pending only while an enabled stage has no cached output", async () => {
+    const p = isolated("out-stage-pending");
+    const track = await duckTrack();
+    const { stage, runs } = halvingStage();
+    const staged = { ...ctx(newManifest([track]), p), stages: [stage] };
+    expect(await stagesPending(track, staged)).toBe(false);
+    track.stages.denoise = true;
+    expect(await stagesPending(track, staged)).toBe(true);
+    await precomputeStages(track, staged, false);
+    expect(await stagesPending(track, staged)).toBe(false);
+    track.stageParams = { denoise: { limitDb: 6 } };
+    expect(await stagesPending(track, staged)).toBe(true);
+    expect(runs()).toBe(1);
+  });
+
+  it("predicts a staged build's key, so build state reads it as built", async () => {
+    const p = isolated("out-stage-key");
+    const track = await duckTrack();
+    track.stages.denoise = true;
+    const { stage } = halvingStage();
+    const staged = { ...ctx(newManifest([track]), p), stages: [stage] };
+    await buildTrack(track, staged);
+    const analysis = track.analysis;
+    if (analysis === undefined) throw new Error("build left no analysis");
+    expect(await buildKeyFor(track, staged, analysis)).toBe(track.result?.key);
   });
 });
 

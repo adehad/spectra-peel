@@ -9,6 +9,7 @@ import { ensureYtDlp } from "../ytdlp";
 import type { Deps } from "./app";
 import { HttpError, errorMessage, readJson, sendJson } from "./http";
 import { findTrack } from "./read";
+import { serverSetup } from "./rows";
 import { ManifestChangedError } from "./store";
 import { parseId, parseIds } from "./validate";
 import type { JobKind, JobStatus, TrackOutcome } from "./wire";
@@ -144,7 +145,7 @@ export class JobRunner {
   }
 
   private setup(): WorkerSetup {
-    return { paths: this.deps.paths, templates: this.deps.templates };
+    return serverSetup(this.deps.paths, this.deps.templates);
   }
 
   private log = (line: string): void => this.deps.hub.broadcast({ type: "log", message: line });

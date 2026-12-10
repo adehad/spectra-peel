@@ -10,6 +10,8 @@ import {
   pool,
   pruneStale,
   sourcesDir,
+  stageFailures,
+  stagesPending,
   stamp,
   templatesDir,
   type Paths,
@@ -45,7 +47,15 @@ import { LABEL_COUNT, labelledSamples, labelsCsv, parseLabels, pickLabelTracks }
 import { TAG_KEYS, loadManifest, saveManifest, type Analysis, type Manifest, type Track } from "./manifest";
 import { addModel, ensureModel, isModelId, modelDirs, modelStatus, neededModels } from "./models";
 import { scan } from "./scan";
-import { applyStageSettings, formatStages, pruneStages } from "./stages";
+import {
+  ModelLane,
+  applyStageSettings,
+  effectiveStageFile,
+  formatStages,
+  isAudioStageName,
+  pruneStages,
+  type StageProgress,
+} from "./stages";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";
 import { TRIAL_MIN_TRACKS, exportTrial, parseAt } from "./trial";
@@ -58,7 +68,8 @@ const USAGE =
 const EDIT_USAGE =
   "usage: edit <id> trim-start|trim-end <seconds|clear> | duck <eventId> [depth dB, positive: 6 ducks by -6 dB] | " +
   "ignore|unset <eventId> | reapply|discard";
-const STAGES_USAGE = "usage: stages set <id> <stage>=on|off [param=value ...]";
+const STAGES_USAGE =
+  "usage: stages set <id> <stage>=on|off [param=value ...] | stages run [--id ID] [--stage S] [--force]";
 const MODELS_USAGE = "usage: models status | models fetch [ID ...] | models add ID FILE";
 
 const negative = process.argv.slice(2).find((arg) => /^-\.?\d/.test(arg));
@@ -84,6 +95,7 @@ const { values, positionals } = parseArgs({
     labels: { type: "string" },
     ids: { type: "string" },
     at: { type: "string" },
+    stage: { type: "string" },
   },
 });
 const paths: Paths = { raw: resolve(values.raw), out: resolve(values.out) };
@@ -111,6 +123,11 @@ function seconds(label: string, text: string): number {
 const warn = (line: string): void => console.warn(line);
 
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error));
+
+const showProgress = (e: StageProgress): void => {
+  const eta = e.etaSeconds === null ? "" : `, about ${Math.round(e.etaSeconds)} s left`;
+  console.log(`${e.id} ${e.stage} ${Math.round(e.fraction * 100)}%${eta}`);
+};
 
 /** `--id` picks one track, which must not be dropped; otherwise every track that is not dropped. */
 function selectTracks(m: Manifest): Track[] {
@@ -415,9 +432,22 @@ async function main(): Promise<void> {
         const todo = selectTracks(m);
         let done = 0;
         let failures = 0;
+        // Model stages share one lane across the pool's threads; builds keep the pool's parallelism.
+        const lane = new ModelLane();
         await withWorkers(jobs, (workers) =>
           pool(todo, jobs, async (t) => {
             try {
+              if (await stagesPending(t, { paths })) {
+                const staged = await lane.run(() =>
+                  workers.run(
+                    { kind: "stages", track: t, force: false },
+                    { paths, templates },
+                    warn,
+                    showProgress,
+                  ),
+                );
+                applyTrackOutput(t, staged);
+              }
               allocatePath(m, t);
               const output = await workers.run(
                 { kind: "build", track: t, ledger: { ...m.paths }, force: values.force },
@@ -515,6 +545,42 @@ async function main(): Promise<void> {
     }
     case "stages": {
       const [sub, id, ...tokens] = args;
+      if (sub === "run") {
+        const until = values.stage;
+        if (until !== undefined && !isAudioStageName(until)) {
+          throw new Error(`--stage must be an audio stage, got ${until}`);
+        }
+        return withManifest(async (m, save) => {
+          const templates = await loadTemplates(templatesDir(paths));
+          let failures = 0;
+          // One worker: model stages run one track at a time anyway.
+          await withWorkers(1, async (workers) => {
+            for (const t of selectTracks(m)) {
+              try {
+                const job = { kind: "stages" as const, track: t, force: values.force };
+                const output = await workers.run(
+                  until === undefined ? job : { ...job, until },
+                  { paths, templates },
+                  warn,
+                  showProgress,
+                );
+                applyTrackOutput(t, output);
+                console.log(`${t.id} ${effectiveStageFile(t) ?? "no audio stage applied"}`);
+              } catch (error) {
+                failures++;
+                if (error instanceof TrackJobError && error.partial !== undefined)
+                  applyTrackOutput(t, error.partial);
+                console.error(`${t.id} failed: ${message(error)}`);
+              }
+              const stageErrors = stageFailures(t);
+              for (const line of stageErrors) console.error(`${t.id} ${line}`);
+              if (stageErrors.length > 0) failures++;
+              await save();
+            }
+          });
+          if (failures > 0) process.exitCode = 1;
+        });
+      }
       if (sub !== "set" || id === undefined || tokens.length === 0) throw new Error(STAGES_USAGE);
       return withManifest((m) => {
         const track = findTrack(m, id);
@@ -609,6 +675,8 @@ async function main(): Promise<void> {
         limited: count(m, (t) => t.flags.includes("limited")),
         "loudness-capped": count(m, (t) => t.flags.includes("loudness-capped")),
         "peak-over": count(m, (t) => t.flags.includes("peak-over")),
+        "stage-failed": count(m, (t) => t.flags.includes("stage-failed")),
+        "stages-unavailable": count(m, (t) => t.flags.includes("stages-unavailable")),
         silent: count(m, (t) => t.flags.includes("silent")),
         trimmed: count(m, (t) => {
           if (t.result === undefined) return false;

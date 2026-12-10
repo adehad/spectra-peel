@@ -6,7 +6,8 @@ import { libraryDir } from "../build";
 import { copyOut } from "../testing/fixture";
 import { EventReader, call, startOn } from "../testing/server";
 import { removeTemp } from "../testing/temp";
-import type { Running } from "./main";
+import { inlineWorker, type SpawnWorker } from "../workers";
+import { startServer, type Running } from "./main";
 import { isTrackDetail, type ServerEvent, type TrackDetail } from "./wire";
 
 const root = mkdtempSync(join(tmpdir(), "library-jobs-"));
@@ -183,6 +184,31 @@ describe("POST /api/build", () => {
       expect(seen).toContainEqual({ type: "log", message: "build stopped: the server is shutting down" });
     } finally {
       events.close();
+    }
+  });
+
+  it("builds with no audio stage, since it has no stages job or model lane", async () => {
+    const setups: unknown[] = [];
+    const recording: SpawnWorker = () => {
+      const port = inlineWorker();
+      return {
+        ...port,
+        post: (message) => {
+          if (message.job.kind === "build") setups.push(message.stages);
+          port.post(message);
+        },
+      };
+    };
+    const paths = copyOut(fixture, join(root, `out-${count++}`));
+    const running = await startServer({ paths, port: 0, host: "127.0.0.1", jobs: 2, spawn: recording });
+    const events = await EventReader.open(running.port);
+    try {
+      await call(running.port, "POST", "/api/build", { ids: [fixture.ids.plain] });
+      await untilDone(events);
+      expect(setups).toEqual([[]]);
+    } finally {
+      events.close();
+      await running.close();
     }
   });
 
