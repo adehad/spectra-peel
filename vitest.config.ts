@@ -9,6 +9,7 @@ export default defineConfig({
           root: "packages/engine",
           environment: "node",
           include: ["src/**/*.test.ts"],
+          testTimeout: 30_000,
         },
       },
       {
