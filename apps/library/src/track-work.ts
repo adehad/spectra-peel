@@ -39,6 +39,12 @@ export interface JobMessage extends WorkerSetup {
   job: TrackJob;
 }
 
+/** Stops the job with this id if it is still running; its audio stage rejects and leaves no output. */
+export interface AbortMessage {
+  type: "abort";
+  id: number;
+}
+
 /** The pipeline-owned fields a job leaves on its copy of the track. */
 export interface TrackPartial {
   analysis: Analysis;
@@ -83,6 +89,9 @@ export const isStageProgress = (value: unknown): value is StageProgress =>
   isAudioStageName(value["stage"]) &&
   typeof value["fraction"] === "number" &&
   (value["etaSeconds"] === null || typeof value["etaSeconds"] === "number");
+
+export const isAbortMessage = (value: unknown): value is AbortMessage =>
+  isObject(value) && value["type"] === "abort" && typeof value["id"] === "number";
 
 export function isJobMessage(value: unknown): value is JobMessage {
   if (!isObject(value) || typeof value["id"] !== "number") return false;
@@ -143,6 +152,7 @@ export async function runTrackJob(
   message: JobMessage,
   log: (line: string) => void,
   progress: (event: StageProgress) => void = () => undefined,
+  signal?: AbortSignal,
 ): Promise<TrackOutput> {
   const { job, paths, templates } = message;
   const { track } = job;
@@ -160,7 +170,7 @@ export async function runTrackJob(
     ...newManifest([track]),
     paths: job.kind === "build" ? { ...job.ledger } : {},
   };
-  const ctx = { manifest, paths, templates, log, progress };
+  const ctx = { manifest, paths, templates, log, progress, ...(signal === undefined ? {} : { signal }) };
   let outcome: "built" | "unchanged" | "staged";
   try {
     if (job.kind === "build") outcome = await buildTrack(track, ctx, job.force);

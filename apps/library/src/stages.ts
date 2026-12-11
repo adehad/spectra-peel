@@ -240,6 +240,8 @@ export interface StageRunContext {
   ort: OrtNode;
   progress: (fraction: number) => void;
   log: (message: string) => void;
+  /** Aborted when the caller stops the job; the stage throws and leaves no output behind. */
+  signal: AbortSignal;
 }
 
 /** A stage that turns the whole input timeline into a new audio file of the same length. */
@@ -272,6 +274,7 @@ export interface ChainContext {
   progress: (event: StageProgress) => void;
   /** Stop after this stage. */
   until?: AudioStageName;
+  signal?: AbortSignal;
 }
 
 const keyFor = (stage: AudioStage, track: Track, prevKey: string): string =>
@@ -417,9 +420,12 @@ async function runStage(
       const eta = fraction > 0.05 ? (elapsed() / fraction) * (1 - fraction) : null;
       ctx.progress({ id: track.id, stage: stage.name, fraction, etaSeconds: eta });
     };
+    const signal = ctx.signal ?? new AbortController().signal;
     try {
-      return await stage.run({ track, outDir: ctx.outDir, input, key, ort, progress, log: ctx.log });
+      signal.throwIfAborted();
+      return await stage.run({ track, outDir: ctx.outDir, input, key, ort, progress, log: ctx.log, signal });
     } catch (error) {
+      if (signal.aborted) throw error;
       const message = error instanceof Error ? error.message : String(error);
       stage.failed(track, key, message, Math.round(elapsed() * 10) / 10);
       setFlag(track, "stage-failed", true);
@@ -435,7 +441,8 @@ export const ORT_MISSING_HINT = "onnxruntime-node has no build for this platform
  * The output of the last enabled audio stage, running any whose output is missing or stale. A stage
  * that fails, or cannot run on this platform, is skipped and its input passes on. Either is recorded as a
  * failure under its key and not retried under that key unless `force` is set. A stage whose model is not
- * here yet is skipped without recording anything, so it runs once the model is added.
+ * here yet is skipped without recording anything, so it runs once the model is added. An aborted
+ * `signal` stops the running stage and rejects, recording nothing for it.
  */
 export async function effectiveInput(track: Track, input: StageInput, ctx: ChainContext): Promise<StageStep> {
   setFlag(track, "stage-failed", false);

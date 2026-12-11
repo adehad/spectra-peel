@@ -616,8 +616,10 @@ export class PcmSink {
     }
   }
 
-  abort(): void {
+  /** Stops the encoder and resolves once its part file is gone. */
+  async abort(): Promise<void> {
     this.child.kill();
-    void this.done.catch(() => undefined).then(() => rm(this.part, { force: true }).catch(() => undefined));
+    await this.done.catch(() => undefined);
+    await rm(this.part, { force: true }).catch(() => undefined);
   }
 }

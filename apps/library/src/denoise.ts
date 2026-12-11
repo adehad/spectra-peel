@@ -29,12 +29,14 @@ export interface DenoiseFileRequest {
   /** Output frames at 48 kHz, for progress. */
   totalFrames: number;
   progress: (fraction: number) => void;
+  /** Checked before each decoded block, so a stop lands within one HT-Demucs segment. */
+  signal: AbortSignal;
 }
 
 /**
  * Splits the whole file into stems, filters the vocal stem and subtracts what the filter removed from the
  * file itself, mixed back at `limitDb`, to 48 kHz stereo 24-bit FLAC. Streams throughout, so memory does not
- * grow with the file's length.
+ * grow with the file's length. An aborted `signal` rejects with its reason and leaves no output file.
  */
 export async function denoiseFile(req: DenoiseFileRequest): Promise<void> {
   const stems = new SeparationStream(req.separator);
@@ -58,16 +60,18 @@ export async function denoiseFile(req: DenoiseFileRequest): Promise<void> {
   };
   try {
     for await (const planes of pcmBlocks(req.input, CHANNELS, PCM_RATE)) {
+      req.signal.throwIfAborted();
       await write(
         await remix.push(planes, await split(down.map((r, c) => r.push(planes[c] ?? new Float32Array(0))))),
       );
     }
+    req.signal.throwIfAborted();
     await write(await remix.push([], await split(down.map((r) => r.finish()))));
     await write(await remix.push([], await stems.finish()));
     await write(await remix.finish());
     await sink.finish();
   } catch (error) {
-    sink.abort();
+    await sink.abort();
     throw error;
   }
 }
@@ -114,6 +118,7 @@ export const denoiseStage: AudioStage = {
           vocalFilter: () => new Dfn3Stream(new OrtDfn3(ctx.ort, voice)),
           totalFrames: Math.round(ctx.input.durationSec * PCM_RATE),
           progress: ctx.progress,
+          signal: ctx.signal,
         });
       } finally {
         await voice.release();

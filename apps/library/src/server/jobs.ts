@@ -30,8 +30,8 @@ const DOWNLOAD_FLAGS = ["download-failed", "length-mismatch"] as const;
  * Runs one job at a time inside the server, so the manifest never has a second writer. Signal processing runs
  * on the worker pool against a copy of each track; results are applied here, looked up by id, through
  * `store.mutate`. Jobs write pipeline-owned fields only and never touch `rev`, so edits made during a job keep
- * working. Once the store refuses a save, or the runner is closed, the job sends no more tracks and drops the
- * results of those still running.
+ * working. Once the store refuses a save, or the runner is closed, the job sends no more tracks, stops the
+ * audio stages still running and drops the results of those still running.
  */
 export class JobRunner {
   private readonly deps: JobDeps;
@@ -40,6 +40,8 @@ export class JobRunner {
   /** Worker threads each have their own lane, so this one keeps model stages to one at a time across them. */
   private readonly lane = new ModelLane();
   private closed = false;
+  /** Aborted when the running job halts, so its audio stages stop instead of running to a discarded end. */
+  private stop = new AbortController();
   status: JobStatus | null = null;
 
   constructor(deps: JobDeps) {
@@ -83,6 +85,7 @@ export class JobRunner {
   /** Stops the running job from saving anything more, so nothing is written once the lock is released. */
   close(): void {
     this.closed = true;
+    this.stop.abort(new Error("the server is shutting down"));
   }
 
   private get halted(): boolean {
@@ -90,7 +93,12 @@ export class JobRunner {
   }
 
   private async run(status: JobStatus, ids: readonly string[] | undefined): Promise<void> {
-    const { hub } = this.deps;
+    const { hub, store } = this.deps;
+    this.stop = new AbortController();
+    const stop = this.stop;
+    const unwatch = store.onBlocked((blocked) => {
+      if (blocked) stop.abort(new ManifestChangedError());
+    });
     try {
       await Promise.allSettled(this.beside);
       await this.reloadTemplates();
@@ -102,6 +110,8 @@ export class JobRunner {
     } catch (error) {
       status.failures += 1;
       hub.broadcast({ type: "log", message: `${status.kind} stopped: ${errorMessage(error)}` });
+    } finally {
+      unwatch();
     }
     this.status = null;
     hub.broadcast({ type: "job-done", kind: status.kind, failures: status.failures });
@@ -233,6 +243,7 @@ export class JobRunner {
         setup,
         this.log,
         this.progress,
+        this.stop.signal,
       );
     } catch (error) {
       await this.failBuild(status, id, error);
@@ -272,7 +283,8 @@ export class JobRunner {
         const track = structuredClone(live);
         const settings = stageSettings(track);
         const job = { kind: "stages", track, force: false } as const;
-        return { settings, output: await this.deps.workers.run(job, setup, this.log, this.progress) };
+        const output = await this.deps.workers.run(job, setup, this.log, this.progress, this.stop.signal);
+        return { settings, output };
       });
     } catch (error) {
       if (error instanceof TrackJobError && error.partial !== undefined) {
@@ -340,6 +352,9 @@ export class JobRunner {
       output = await workers.run(
         { kind: "analyse", track: structuredClone(downloaded), force: false },
         this.setup(),
+        undefined,
+        undefined,
+        this.stop.signal,
       );
     } catch (error) {
       if (!this.halted) this.report(status, id, "failed", errorMessage(error));

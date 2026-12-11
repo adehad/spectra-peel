@@ -3,8 +3,10 @@ import type { StageProgress } from "./stages";
 import {
   TrackJobError,
   failedReply,
+  isAbortMessage,
   isWorkerReply,
   runTrackJob,
+  type AbortMessage,
   type JobMessage,
   type TrackJob,
   type TrackOutput,
@@ -14,7 +16,7 @@ import {
 
 /** One worker as the pool sees it: post a job, hear its replies, and learn when it is gone. */
 export interface WorkerPort {
-  post(message: JobMessage): void;
+  post(message: JobMessage | AbortMessage): void;
   onReply(listener: (reply: WorkerReply) => void): void;
   onExit(listener: (error: Error) => void): void;
   terminate(): Promise<void>;
@@ -51,17 +53,27 @@ export const threadWorker: SpawnWorker = () => {
 export const inlineWorker: SpawnWorker = () => {
   let listener: (reply: WorkerReply) => void = ignore;
   let running: Promise<void> = Promise.resolve();
+  const controllers = new Map<number, AbortController>();
   return {
     post: (message) => {
       const { id } = message;
+      if (isAbortMessage(message)) {
+        controllers.get(id)?.abort();
+        return;
+      }
+      const controller = new AbortController();
+      controllers.set(id, controller);
       running = runTrackJob(
         structuredClone(message),
         (line) => listener({ type: "progress", id, line }),
         (progress) => listener({ type: "stage-progress", id, progress }),
-      ).then(
-        (output) => listener({ type: "done", id, output }),
-        (error: unknown) => listener(failedReply(id, error)),
-      );
+        controller.signal,
+      )
+        .then(
+          (output) => listener({ type: "done", id, output }),
+          (error: unknown) => listener(failedReply(id, error)),
+        )
+        .finally(() => controllers.delete(id));
     },
     onReply: (next) => {
       listener = next;
@@ -77,6 +89,7 @@ interface Pending {
   progress: (event: StageProgress) => void;
   resolve: (output: TrackOutput) => void;
   reject: (error: Error) => void;
+  signal: AbortSignal | undefined;
 }
 
 interface Slot {
@@ -85,6 +98,8 @@ interface Slot {
 }
 
 const closedError = (): Error => new Error("the track workers are closed");
+const abortedError = (signal: AbortSignal | undefined): Error =>
+  signal?.reason instanceof Error ? signal.reason : new Error("the job was stopped");
 
 /**
  * Runs track jobs on up to `size` workers, started as jobs arrive. A worker holds one job at a time and the
@@ -105,17 +120,42 @@ export class TrackWorkers {
     this.spawn = spawn;
   }
 
+  /**
+   * Queues `job`. Aborting `signal` drops it while it waits, and otherwise asks its worker to stop it: the
+   * job's audio stage rejects, and the job fails with whatever it reached.
+   */
   run(
     job: TrackJob,
     setup: WorkerSetup,
     log: (line: string) => void = ignore,
     progress: (event: StageProgress) => void = ignore,
+    signal?: AbortSignal,
   ): Promise<TrackOutput> {
     if (this.closed) return Promise.reject(closedError());
+    if (signal?.aborted === true) return Promise.reject(abortedError(signal));
     return new Promise((resolve, reject) => {
-      this.queue.push({ message: { id: this.nextId++, job, ...setup }, log, progress, resolve, reject });
+      const pending: Pending = {
+        message: { id: this.nextId++, job, ...setup },
+        log,
+        progress,
+        resolve,
+        reject,
+        signal,
+      };
+      signal?.addEventListener("abort", () => this.abort(pending), { once: true });
+      this.queue.push(pending);
       this.dispatch();
     });
+  }
+
+  private abort(pending: Pending): void {
+    const waiting = this.queue.indexOf(pending);
+    if (waiting >= 0) {
+      this.queue.splice(waiting, 1);
+      pending.reject(abortedError(pending.signal));
+      return;
+    }
+    this.slots.find((s) => s.job === pending)?.port.post({ type: "abort", id: pending.message.id });
   }
 
   async close(): Promise<void> {

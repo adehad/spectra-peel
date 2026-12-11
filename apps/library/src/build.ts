@@ -173,6 +173,8 @@ export interface BuildContext {
   stages?: readonly AudioStage[];
   ort?: OrtLoader;
   progress?: (event: StageProgress) => void;
+  /** Stops a running audio stage. */
+  signal?: AbortSignal;
 }
 
 export const libraryDir = (paths: Paths): string => join(paths.out, "library");
@@ -452,6 +454,7 @@ function chainContext(ctx: BuildContext, force: boolean, until?: AudioStageName)
     log: ctx.log ?? (() => undefined),
     progress: ctx.progress ?? (() => undefined),
     ...(until === undefined ? {} : { until }),
+    ...(ctx.signal === undefined ? {} : { signal: ctx.signal }),
   };
 }
 

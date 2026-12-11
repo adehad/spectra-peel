@@ -24,9 +24,14 @@ export interface HalvingStage {
 export interface HalvingOptions {
   /** Models the stage declares; none by default, so it runs anywhere onnxruntime-node loads. */
   models?: readonly ModelId[];
+  /** Runs after each block is written, before the stage checks its signal for the next. */
+  afterBlock?: () => void;
 }
 
-/** Halves the audio under the name "denoise"; `fail` makes every run throw. */
+/**
+ * Halves the audio under the name "denoise"; `fail` makes every run throw. It checks its signal before
+ * each decoded block, as a real stage does.
+ */
 export function halvingStage(fail = false, options: HalvingOptions = {}): HalvingStage {
   let failing = fail;
   let runs = 0;
@@ -57,10 +62,12 @@ export function halvingStage(fail = false, options: HalvingOptions = {}): Halvin
         const sink = new PcmSink(file, 2);
         try {
           for await (const planes of pcmBlocks(ctx.input.file, 2, PCM_RATE)) {
+            ctx.signal.throwIfAborted();
             await sink.write(planes.map((p) => p.map((v) => v / 2)));
+            options.afterBlock?.();
           }
         } catch (error) {
-          sink.abort();
+          await sink.abort();
           throw error;
         }
         await sink.finish();

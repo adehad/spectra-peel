@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -30,6 +30,8 @@ const dir = mkdtempSync(join(tmpdir(), "library-denoise-"));
 afterAll(() => removeTemp(dir));
 const ort = await loadOrt();
 const LIVE_TIMEOUT = 300_000;
+/** For runs nobody stops. */
+const running = new AbortController().signal;
 
 function toneAndNoise(seconds: number): Float32Array {
   const rand = lcg(11);
@@ -156,6 +158,7 @@ describe("denoiseFile", () => {
       vocalFilter: passing,
       totalFrames: 9 * PCM_RATE,
       progress: () => undefined,
+      signal: running,
     });
     expect(worstDifference(await left(output), await left(input))).toBeLessThanOrEqual(STEP_24);
   });
@@ -176,6 +179,7 @@ describe("denoiseFile", () => {
       vocalFilter: silencing,
       totalFrames: 9 * PCM_RATE,
       progress: () => undefined,
+      signal: running,
     });
     const dry = await left(input);
     const out = await left(output);
@@ -199,11 +203,44 @@ describe("denoiseFile", () => {
       vocalFilter: passing,
       totalFrames: 25 * PCM_RATE,
       progress: (f) => fractions.push(f),
+      signal: running,
     });
     expect(fractions).toHaveLength(2);
     expect(fractions[0]).toBeGreaterThanOrEqual(0.4);
     expect(fractions[1]).toBeGreaterThan(fractions[0] ?? 1);
     expect(fractions[1]).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("denoiseFile when stopped", () => {
+  it("rejects with the signal's reason before the next block and leaves no file behind", async () => {
+    const input = audioFile("stopped.wav", toneAndNoise(20));
+    const outDir = join(dir, "stopped");
+    mkdirSync(outDir);
+    const controller = new AbortController();
+    const reason = new Error("halted");
+    let runs = 0;
+    const stopping: SeparationModel = {
+      run: async (mix) => {
+        runs += 1;
+        controller.abort(reason);
+        return shareSeparator.run(mix);
+      },
+    };
+    await expect(
+      denoiseFile({
+        input,
+        output: join(outDir, "stopped.flac"),
+        limitDb: 12,
+        separator: stopping,
+        vocalFilter: passing,
+        totalFrames: 20 * PCM_RATE,
+        progress: () => undefined,
+        signal: controller.signal,
+      }),
+    ).rejects.toBe(reason);
+    expect(runs).toBe(1);
+    expect(readdirSync(outDir)).toEqual([]);
   });
 });
 

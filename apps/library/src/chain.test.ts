@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -170,6 +170,22 @@ describe.skipIf(ort === null)("effectiveInput", () => {
     expect(ran.file).not.toBe(input);
     expect(t.flags).not.toContain("stages-unavailable");
     expect(resolvedStageKey(t, "in:1:1", [stage], await unavailableStages([stage], outDir))).toBe(ran.key);
+  });
+
+  it("stops a running stage when its signal aborts, records nothing and leaves no output", async () => {
+    const outDir = join(dir, "out-abort");
+    const controller = new AbortController();
+    const reason = new Error("halted");
+    const { stage, runs } = halvingStage(false, { afterBlock: () => controller.abort(reason) });
+    const t = track("n");
+    await expect(
+      effectiveInput(t, source(), chain(stage, { outDir, signal: controller.signal })),
+    ).rejects.toBe(reason);
+    expect(runs()).toBe(1);
+    expect(t.stageResults).toBeUndefined();
+    expect(t.flags).not.toContain("stage-failed");
+    const stageDir = join(outDir, "stages", "n");
+    expect(existsSync(stageDir) ? readdirSync(stageDir) : []).toEqual([]);
   });
 
   it("runs model stages one track at a time", async () => {

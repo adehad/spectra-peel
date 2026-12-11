@@ -131,6 +131,29 @@ const showProgress = (e: StageProgress): void => {
   console.log(`${e.id} ${e.stage} ${Math.round(e.fraction * 100)}%${eta}`);
 };
 
+/** Read through a call, since a check earlier in the same function narrows `signal.aborted` for the checker. */
+const stopped = (signal: AbortSignal): boolean => signal.aborted;
+
+/**
+ * Runs `work` with a signal that the first Ctrl+C aborts, so a running audio stage stops and leaves no output;
+ * a second Ctrl+C exits at once.
+ */
+async function interruptible<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  const controller = new AbortController();
+  const onInt = (): void => {
+    if (controller.signal.aborted) process.exit(130);
+    console.warn("stopping; press Ctrl+C again to quit at once");
+    controller.abort(new Error("stopped by Ctrl+C"));
+  };
+  process.on("SIGINT", onInt);
+  try {
+    return await work(controller.signal);
+  } finally {
+    process.off("SIGINT", onInt);
+    if (controller.signal.aborted) process.exitCode = 130;
+  }
+}
+
 /** `--id` picks one track, which must not be dropped; otherwise every track that is not dropped. */
 function selectTracks(m: Manifest): Track[] {
   const id = values.id;
@@ -436,39 +459,51 @@ async function main(): Promise<void> {
         let failures = 0;
         // Model stages share one lane across the pool's threads; builds keep the pool's parallelism.
         const lane = new ModelLane();
-        await withWorkers(jobs, (workers) =>
-          pool(todo, jobs, async (t) => {
-            try {
-              if (await stagesPending(t, { paths })) {
-                const staged = await lane.run(() =>
-                  workers.run(
-                    { kind: "stages", track: t, force: false },
-                    { paths, templates },
-                    warn,
-                    showProgress,
-                  ),
+        const halted = await interruptible(async (signal) => {
+          await withWorkers(jobs, (workers) =>
+            pool(todo, jobs, async (t) => {
+              if (signal.aborted) return;
+              try {
+                if (await stagesPending(t, { paths })) {
+                  const staged = await lane.run(() =>
+                    workers.run(
+                      { kind: "stages", track: t, force: false },
+                      { paths, templates },
+                      warn,
+                      showProgress,
+                      signal,
+                    ),
+                  );
+                  applyTrackOutput(t, staged);
+                }
+                allocatePath(m, t);
+                const output = await workers.run(
+                  { kind: "build", track: t, ledger: { ...m.paths }, force: values.force },
+                  { paths, templates },
+                  warn,
+                  undefined,
+                  signal,
                 );
-                applyTrackOutput(t, staged);
+                applyTrackOutput(t, output);
+                delete t.buildError;
+                console.log(`[${++done}/${todo.length}] ${output.outcome} ${t.result?.output ?? t.raw}`);
+              } catch (error) {
+                if (error instanceof TrackJobError && error.partial !== undefined)
+                  applyTrackOutput(t, error.partial);
+                if (stopped(signal)) {
+                  console.error(`[${++done}/${todo.length}] stopped ${t.raw}`);
+                } else {
+                  failures++;
+                  t.buildError = message(error);
+                  console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${t.buildError}`);
+                }
               }
-              allocatePath(m, t);
-              const output = await workers.run(
-                { kind: "build", track: t, ledger: { ...m.paths }, force: values.force },
-                { paths, templates },
-                warn,
-              );
-              applyTrackOutput(t, output);
-              delete t.buildError;
-              console.log(`[${++done}/${todo.length}] ${output.outcome} ${t.result?.output ?? t.raw}`);
-            } catch (error) {
-              failures++;
-              if (error instanceof TrackJobError && error.partial !== undefined)
-                applyTrackOutput(t, error.partial);
-              t.buildError = message(error);
-              console.error(`[${++done}/${todo.length}] failed ${t.raw}: ${t.buildError}`);
-            }
-            await save();
-          }),
-        );
+              await save();
+            }),
+          );
+          return signal.aborted;
+        });
+        if (halted) return;
         for (const removed of await pruneStale(m, paths)) console.log(`removed stale ${removed}`);
         for (const removed of await pruneStages(m, paths.out)) console.log(`removed stale ${removed}`);
         if (failures > 0) process.exitCode = 1;
@@ -556,31 +591,38 @@ async function main(): Promise<void> {
           const templates = await loadTemplates(templatesDir(paths));
           let failures = 0;
           // One worker: model stages run one track at a time anyway.
-          await withWorkers(1, async (workers) => {
-            for (const t of selectTracks(m)) {
-              try {
-                const job = { kind: "stages" as const, track: t, force: values.force };
-                const output = await workers.run(
-                  until === undefined ? job : { ...job, until },
-                  { paths, templates },
-                  warn,
-                  showProgress,
-                );
-                applyTrackOutput(t, output);
-                console.log(`${t.id} ${effectiveStageFile(t, AUDIO_STAGES) ?? "no audio stage applied"}`);
-              } catch (error) {
-                failures++;
-                if (error instanceof TrackJobError && error.partial !== undefined)
-                  applyTrackOutput(t, error.partial);
-                console.error(`${t.id} failed: ${message(error)}`);
+          await interruptible((signal) =>
+            withWorkers(1, async (workers) => {
+              for (const t of selectTracks(m)) {
+                if (signal.aborted) return;
+                try {
+                  const job = { kind: "stages" as const, track: t, force: values.force };
+                  const output = await workers.run(
+                    until === undefined ? job : { ...job, until },
+                    { paths, templates },
+                    warn,
+                    showProgress,
+                    signal,
+                  );
+                  applyTrackOutput(t, output);
+                  console.log(`${t.id} ${effectiveStageFile(t, AUDIO_STAGES) ?? "no audio stage applied"}`);
+                } catch (error) {
+                  if (error instanceof TrackJobError && error.partial !== undefined)
+                    applyTrackOutput(t, error.partial);
+                  if (stopped(signal)) console.error(`${t.id} stopped`);
+                  else {
+                    failures++;
+                    console.error(`${t.id} failed: ${message(error)}`);
+                  }
+                }
+                const stageErrors = stageFailures(t);
+                for (const line of stageErrors) console.error(`${t.id} ${line}`);
+                if (stageErrors.length > 0) failures++;
+                await save();
               }
-              const stageErrors = stageFailures(t);
-              for (const line of stageErrors) console.error(`${t.id} ${line}`);
-              if (stageErrors.length > 0) failures++;
-              await save();
-            }
-          });
-          if (failures > 0) process.exitCode = 1;
+            }),
+          );
+          if (failures > 0 && process.exitCode === undefined) process.exitCode = 1;
         });
       }
       if (sub !== "set" || id === undefined || tokens.length === 0) throw new Error(STAGES_USAGE);

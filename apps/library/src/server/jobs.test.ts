@@ -12,7 +12,13 @@ import { copyOut } from "../testing/fixture";
 import { STEMS_MODEL_VAR, addStemsModel, stemsModelFile } from "../testing/models";
 import { EventReader, call, startOn } from "../testing/server";
 import { removeTemp } from "../testing/temp";
-import type { TrackJob, TrackOutput, TrackPartial, WorkerReply } from "../track-work";
+import {
+  isAbortMessage,
+  type TrackJob,
+  type TrackOutput,
+  type TrackPartial,
+  type WorkerReply,
+} from "../track-work";
 import type { SpawnWorker } from "../workers";
 import { startServer, type Running } from "./main";
 import { isTrackDetail, type ServerEvent, type TrackDetail } from "./wire";
@@ -67,7 +73,10 @@ async function denoiseOn(running: Running, ids: readonly string[]): Promise<void
 
 interface ScriptedWorker {
   spawn: SpawnWorker;
-  /** Job kinds and track ids as they were posted, and `staged <id>` as each held stages job finished. */
+  /**
+   * Job kinds and track ids as they were posted, `staged <id>` as each held stages job finished, and
+   * `aborted <id>` as one was stopped.
+   */
   order: string[];
   /** Every job as it was posted. */
   jobs: TrackJob[];
@@ -90,13 +99,20 @@ function scriptedWorker(
   staged: (track: Track) => Partial<TrackPartial> = () => ({}),
 ): ScriptedWorker {
   const held: (() => void)[] = [];
+  /** Fails a held stages job as stopped, by message id. */
+  const stoppers = new Map<number, () => void>();
   const state = { active: 0, most: 0 };
   const order: string[] = [];
   const jobs: TrackJob[] = [];
   const spawn: SpawnWorker = () => {
     let listener: (reply: WorkerReply) => void = ignore;
     return {
-      post: ({ id, job }) => {
+      post: (message) => {
+        if (isAbortMessage(message)) {
+          stoppers.get(message.id)?.();
+          return;
+        }
+        const { id, job } = message;
         const { track } = job;
         order.push(`${job.kind} ${track.id}`);
         jobs.push(structuredClone(job));
@@ -110,7 +126,17 @@ function scriptedWorker(
         }
         state.active += 1;
         state.most = Math.max(state.most, state.active);
+        let settled = false;
+        stoppers.set(id, () => {
+          if (settled) return;
+          settled = true;
+          state.active -= 1;
+          order.push(`aborted ${track.id}`);
+          listener({ type: "failed", id, message: "stopped" });
+        });
         held.push(() => {
+          if (settled) return;
+          settled = true;
           listener({
             type: "stage-progress",
             id,
@@ -487,6 +513,36 @@ describe("POST /api/build", () => {
     } finally {
       events.close();
       await running.close();
+    }
+  });
+
+  it("stops the running stages job when the manifest changes outside the app, or the server closes", async () => {
+    for (const halt of ["blocked", "closed"] as const) {
+      let firstPosted: () => void = ignore;
+      const posted = new Promise<void>((resolve) => {
+        firstPosted = resolve;
+      });
+      const worker = scriptedWorker(() => {
+        if (worker.active > 0) firstPosted();
+      });
+      const paths = copyOut(fixture, join(root, `out-${count++}`));
+      const running = await startServer({ paths, port: 0, host: "127.0.0.1", jobs: 2, spawn: worker.spawn });
+      const { plain } = fixture.ids;
+      try {
+        await denoiseOn(running, [plain]);
+        await call(running.port, "POST", "/api/build", { ids: [plain] });
+        await posted;
+        if (halt === "blocked") {
+          appendFileSync(running.app.store.path, "\n");
+          await running.app.store.save().catch(ignore);
+        } else {
+          running.app.runner.close();
+        }
+        await running.app.runner.idle();
+        expect(worker.order).toEqual([`stages ${plain}`, `aborted ${plain}`]);
+      } finally {
+        await running.close();
+      }
     }
   });
 

@@ -3,6 +3,8 @@ import type { Analysis, Track } from "./manifest";
 import { NO_TEMPLATES } from "./testing/fixture";
 import {
   TrackJobError,
+  isAbortMessage,
+  type AbortMessage,
   type JobMessage,
   type TrackJob,
   type TrackOutput,
@@ -14,12 +16,15 @@ import { TrackWorkers, type WorkerPort } from "./workers";
 
 class FakePort implements WorkerPort {
   readonly posted: JobMessage[] = [];
+  /** Ids of the jobs this worker was asked to stop. */
+  readonly aborted: number[] = [];
   terminated = false;
   private replyTo: (reply: WorkerReply) => void = () => undefined;
   private exitTo: (error: Error) => void = () => undefined;
 
-  post(message: JobMessage): void {
-    this.posted.push(message);
+  post(message: JobMessage | AbortMessage): void {
+    if (isAbortMessage(message)) this.aborted.push(message.id);
+    else this.posted.push(message);
   }
 
   onReply(listener: (reply: WorkerReply) => void): void {
@@ -153,6 +158,22 @@ describe("TrackWorkers", () => {
     expect((await settled).map((s) => s.status)).toEqual(["rejected", "rejected"]);
     expect(port(0).terminated).toBe(true);
     await expect(workers.run(JOB, SETUP)).rejects.toThrow("closed");
+  });
+
+  it("asks the worker to stop a running job and drops a queued one when their signal aborts", async () => {
+    const { spawn, port } = spawner();
+    const workers = new TrackWorkers(1, spawn);
+    const controller = new AbortController();
+    const reason = new Error("halted");
+    const running = workers.run(JOB, SETUP, undefined, undefined, controller.signal);
+    const queued = workers.run(JOB, SETUP, undefined, undefined, controller.signal);
+    controller.abort(reason);
+    await expect(queued).rejects.toBe(reason);
+    expect(port(0).aborted).toEqual([port(0).current]);
+    port(0).send({ type: "failed", id: port(0).current, message: "halted" });
+    await expect(running).rejects.toThrow("halted");
+    expect(port(0).posted).toHaveLength(1);
+    await expect(workers.run(JOB, SETUP, undefined, undefined, controller.signal)).rejects.toBe(reason);
   });
 
   it("hands stage progress to the job's progress callback", async () => {
