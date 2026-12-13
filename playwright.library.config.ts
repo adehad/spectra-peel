@@ -10,5 +10,6 @@ export default defineConfig({
     browserName: "chromium",
     ...brandedChannel(),
     viewport: { width: 1400, height: 900 },
+    launchOptions: { args: ["--mute-audio"] },
   },
 });

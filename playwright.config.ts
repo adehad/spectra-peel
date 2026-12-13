@@ -21,7 +21,7 @@ export default defineConfig({
     browserName: "chromium",
     // A branded build, because the tests time what users actually run.
     ...brandedChannel(),
-    launchOptions: { args: REAL_GPU },
+    launchOptions: { args: [...REAL_GPU, "--mute-audio"] },
   },
   webServer: {
     command: `bun run --cwd apps/web build && bun run --cwd apps/web preview --port ${PORT} --strictPort`,
