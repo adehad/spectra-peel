@@ -350,7 +350,7 @@ export class JobRunner {
     let output: TrackOutput;
     try {
       output = await workers.run(
-        { kind: "analyse", track: structuredClone(downloaded), force: false },
+        { kind: "analyse", track: structuredClone(downloaded), force: false, detect: true },
         this.setup(),
         undefined,
         undefined,

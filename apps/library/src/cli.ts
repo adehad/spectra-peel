@@ -58,6 +58,7 @@ import {
   pruneStages,
   type StageProgress,
 } from "./stages";
+import { TAPE_FLAGS } from "./tape";
 import { exportRows, foldTitles, importRows } from "./tagsio";
 import { TrackJobError, applyTrackOutput } from "./track-work";
 import { TRIAL_MIN_TRACKS, exportTrial, parseAt } from "./trial";
@@ -383,12 +384,14 @@ async function main(): Promise<void> {
           pool(todo, jobs, async (t) => {
             try {
               const output = await workers.run(
-                { kind: "analyse", track: t, force: values.force },
+                { kind: "analyse", track: t, force: values.force, detect: true },
                 { paths, templates },
               );
               applyTrackOutput(t, output);
+              const tape = TAPE_FLAGS.filter((flag) => t.flags.includes(flag));
               console.log(
-                `[${++done}/${todo.length}] ${output.outcome}, ${output.analysis.events.length} events ${t.raw}`,
+                `[${++done}/${todo.length}] ${output.outcome}, ${output.analysis.events.length} events` +
+                  `${tape.length === 0 ? "" : `, suggests cleanup for ${tape.join(", ")}`} ${t.raw}`,
               );
             } catch (error) {
               failures++;
@@ -722,6 +725,7 @@ async function main(): Promise<void> {
         "peak-over": count(m, (t) => t.flags.includes("peak-over")),
         "stage-failed": count(m, (t) => t.flags.includes("stage-failed")),
         "stages-unavailable": count(m, (t) => t.flags.includes("stages-unavailable")),
+        ...Object.fromEntries(TAPE_FLAGS.map((flag) => [flag, count(m, (t) => t.flags.includes(flag))])),
         silent: count(m, (t) => t.flags.includes("silent")),
         trimmed: count(m, (t) => {
           if (t.result === undefined) return false;

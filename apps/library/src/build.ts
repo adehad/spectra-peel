@@ -45,6 +45,7 @@ import {
   type StageProgress,
   type StageStep,
 } from "./stages";
+import { TAPE_FLAGS } from "./tape";
 import { writeTags } from "./tagger";
 
 export const LOUDNESS_TARGET = -16;
@@ -162,6 +163,7 @@ export const PIPELINE_FLAGS = [
   "peak-over",
   "stage-failed",
   "stages-unavailable",
+  ...TAPE_FLAGS,
 ] as const;
 
 export interface BuildContext {

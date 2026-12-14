@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import type { AudioInfo, Trim } from "./ffmpeg";
 import { renameReplacing } from "./replace";
+import type { CleanupPlan, TapeMeasures } from "./tape";
 
 /** Bump when a build setting changes (target, bitrate, fades) so every track rebuilds. */
 export const PIPELINE_VERSION = 4;
@@ -191,6 +192,14 @@ export interface Analysis {
   fingerprint: string;
 }
 
+/** Pipeline-owned: what the tape detector measured, and the cleanup it suggests from that. */
+export interface Detection {
+  /** Names the detector version, input and trim the measurements were taken under. */
+  key: string;
+  measures: TapeMeasures;
+  plan: CleanupPlan;
+}
+
 export interface Pair {
   a: string;
   b: string;
@@ -219,6 +228,7 @@ export interface Track {
   versionLabel?: string;
   edits?: Edits;
   analysis?: Analysis;
+  detection?: Detection;
   reviewedAt?: string;
   buildError?: string;
   stageParams?: StageParams;

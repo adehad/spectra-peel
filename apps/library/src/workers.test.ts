@@ -75,7 +75,7 @@ const TRACK: Track = {
   rev: 0,
   flags: [],
 };
-const JOB: TrackJob = { kind: "analyse", track: TRACK, force: false };
+const JOB: TrackJob = { kind: "analyse", track: TRACK, force: false, detect: false };
 const SETUP: WorkerSetup = { paths: { raw: "raw", out: "out" }, templates: NO_TEMPLATES };
 const OUTPUT: TrackOutput = { outcome: "analysed", analysis: ANALYSIS, flags: [], threadId: 1 };
 

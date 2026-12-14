@@ -222,7 +222,7 @@ class Peaks {
     let output: TrackOutput;
     try {
       output = await workers.run(
-        { kind: "analyse", track: structuredClone(track), force },
+        { kind: "analyse", track: structuredClone(track), force, detect: false },
         { paths, templates },
       );
     } catch (error) {

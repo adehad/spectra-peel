@@ -1,7 +1,8 @@
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { peaksFile } from "./analyse";
 import { libraryDir, type Paths } from "./build";
 import { allocatePath, desiredPath } from "./ledger";
 import { newManifest, type Manifest, type Track } from "./manifest";
@@ -56,17 +57,53 @@ describe("runTrackJob", () => {
   it("analyses a copy, and reports unchanged once that analysis is applied", async () => {
     const track = only();
     const first = await runTrackJob(
-      message({ kind: "analyse", track: structuredClone(track), force: false }),
+      message({ kind: "analyse", track: structuredClone(track), force: false, detect: true }),
       quiet,
     );
     expect(first.outcome).toBe("analysed");
     expect(track.analysis).toBeUndefined();
     applyTrackOutput(track, first);
     const again = await runTrackJob(
-      message({ kind: "analyse", track: structuredClone(track), force: false }),
+      message({ kind: "analyse", track: structuredClone(track), force: false, detect: true }),
       quiet,
     );
     expect(again.outcome).toBe("unchanged");
+  });
+
+  it("measures tape damage on an analysed track without redoing its analysis", async () => {
+    const track = only();
+    applyTrackOutput(
+      track,
+      await runTrackJob(
+        message({ kind: "analyse", track: structuredClone(track), force: false, detect: true }),
+        quiet,
+      ),
+    );
+    const analysed = structuredClone(track.analysis);
+    const peaks = join(paths.out, peaksFile(track.id));
+    const written = statSync(peaks).mtimeMs;
+    const stale = (key: string | undefined): Track => {
+      const copy = structuredClone(track);
+      if (key === undefined) delete copy.detection;
+      else if (copy.detection !== undefined) copy.detection.key = key;
+      return copy;
+    };
+    for (const copy of [stale(undefined), stale("an older detector")]) {
+      const output = await runTrackJob(
+        message({ kind: "analyse", track: copy, force: false, detect: true }),
+        quiet,
+      );
+      expect(output.outcome).toBe("analysed");
+      expect(output.analysis).toEqual(analysed);
+      expect(output.detection?.key).toBe(track.detection?.key);
+      expect(statSync(peaks).mtimeMs).toBe(written);
+    }
+    const skipped = await runTrackJob(
+      message({ kind: "analyse", track: stale(undefined), force: false, detect: false }),
+      quiet,
+    );
+    expect(skipped.outcome).toBe("unchanged");
+    expect(skipped.detection).toBeUndefined();
   });
 
   it("builds to the path the caller claimed, even when the ledger numbered it", async () => {
@@ -127,7 +164,10 @@ describe("runTrackJob", () => {
     };
     applyTrackOutput(
       live,
-      await runTrackJob(message({ kind: "analyse", track: structuredClone(live), force: true }), quiet),
+      await runTrackJob(
+        message({ kind: "analyse", track: structuredClone(live), force: true, detect: true }),
+        quiet,
+      ),
     );
     expect(live.stageResults.leveller?.key).toBe("k");
   });

@@ -3,6 +3,7 @@ import {
   PIPELINE_FLAGS,
   analyseTrack,
   buildTrack,
+  inputPath,
   precomputeStages,
   type LoadedTemplates,
   type Paths,
@@ -13,19 +14,22 @@ import {
   setFlag,
   type Analysis,
   type BuildResult,
+  type Detection,
   type Manifest,
   type StageResults,
   type Track,
 } from "./manifest";
 import { isAudioStageName, type AudioStageName } from "./stage-view";
 import type { StageProgress } from "./stages";
+import { detectTape } from "./tape";
 
 /**
- * One track's analysis, build or audio stages. `track` is a copy. `ledger` is the caller's path ledger after it claimed
+ * One track's analysis and tape detection, build or audio stages. `track` is a copy. `ledger` is the caller's path ledger after it claimed
  * this track's path, so the build lands where the caller expects.
  */
 export type TrackJob =
-  | { kind: "analyse"; track: Track; force: boolean }
+  /** `detect` also measures tape damage; a caller that only needs the analysis files leaves it off. */
+  | { kind: "analyse"; track: Track; force: boolean; detect: boolean }
   | { kind: "build"; track: Track; ledger: Record<string, string>; force: boolean }
   | { kind: "stages"; track: Track; force: boolean; until?: AudioStageName };
 
@@ -49,6 +53,8 @@ export interface AbortMessage {
 export interface TrackPartial {
   analysis: Analysis;
   flags: string[];
+  /** Present on an analyse job's output only. */
+  detection?: Detection;
   result?: BuildResult;
   /** Present on a build's or a stages job's output only, `{}` when the track has none, so a cleared result clears the live one. */
   stageResults?: StageResults;
@@ -159,10 +165,12 @@ export async function runTrackJob(
   if (job.kind === "analyse") {
     const before = track.analysis;
     const analysis = await analyseTrack(track, paths, templates, job.force);
+    const detected = job.detect && (await detectTape(track, inputPath(track, paths), analysis, job.force));
     return {
-      outcome: analysis === before ? "unchanged" : "analysed",
+      outcome: analysis === before && !detected ? "unchanged" : "analysed",
       analysis,
       flags: track.flags,
+      ...(track.detection === undefined ? {} : { detection: track.detection }),
       threadId,
     };
   }
@@ -194,6 +202,7 @@ export async function runTrackJob(
  */
 export function applyTrackOutput(track: Track, output: TrackPartial): void {
   track.analysis = output.analysis;
+  if (output.detection !== undefined) track.detection = output.detection;
   for (const flag of PIPELINE_FLAGS) setFlag(track, flag, output.flags.includes(flag));
   if (output.result !== undefined) track.result = output.result;
   if (output.stageResults !== undefined) {
