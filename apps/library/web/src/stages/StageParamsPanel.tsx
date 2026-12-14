@@ -1,6 +1,12 @@
 import type { Stages } from "../../../src/manifest";
 import { STAGE_ROWS } from "../../../src/server/wire";
-import { isAudioStageName, paramChoices, paramValue, stageState } from "../../../src/stage-view";
+import {
+  cleanupSteps,
+  isAudioStageName,
+  paramChoices,
+  paramValue,
+  stageState,
+} from "../../../src/stage-view";
 import { reportOutcome, setStageParam } from "../actions";
 import type { TrackPanelProps } from "../extensions";
 import { useLibrary } from "../store";
@@ -49,6 +55,24 @@ export function StageParamsPanel({ trackId, stage }: Props) {
 
 export function LevellerPanel({ trackId }: TrackPanelProps) {
   return <StageParamsPanel trackId={trackId} stage="leveller" />;
+}
+
+/** The cleanup stage's state, plus the steps it takes for this track from the analysis. */
+export function CleanupPanel({ trackId }: TrackPanelProps) {
+  const plan = useLibrary((s) => s.details.get(trackId)?.detection?.plan);
+  const steps = plan === undefined ? undefined : cleanupSteps(plan);
+  return (
+    <>
+      <StageParamsPanel trackId={trackId} stage="cleanup" />
+      <p className="stage-params" data-testid="cleanup-steps">
+        {steps === undefined
+          ? "Not measured yet: run analyse on this track."
+          : steps.length === 0
+            ? "The analysis found nothing to clean, so the input passes through."
+            : `Steps: ${steps.join(", ")}.`}
+      </p>
+    </>
+  );
 }
 
 export function DenoisePanel({ trackId }: TrackPanelProps) {

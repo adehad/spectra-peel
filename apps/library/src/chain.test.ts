@@ -126,7 +126,7 @@ describe.skipIf(ort === null)("effectiveInput", () => {
   });
 
   it("skips model stages where onnxruntime-node is unavailable, and records it as a failure", async () => {
-    const { stage, runs } = halvingStage();
+    const { stage, runs } = halvingStage(false, { models: ["dfn3-stream"] });
     const t = track("d");
     let loads = 0;
     const missing = chain(stage, {
@@ -222,5 +222,16 @@ describe.skipIf(ort === null)("effectiveInput", () => {
     const t = track("h");
     t.stages.denoise = false;
     expect(resolvedStageKey(t, "in:1:1", [stage])).toBeNull();
+  });
+});
+
+describe("effectiveInput without onnxruntime-node", () => {
+  it("runs a stage that declares no models", async () => {
+    const { stage, runs } = halvingStage();
+    const t = track("noort");
+    const step = await effectiveInput(t, source(), chain(stage, { ort: () => Promise.resolve(null) }));
+    expect(runs()).toBe(1);
+    expect(step.file).not.toBe(input);
+    expect(t.flags).not.toContain("stages-unavailable");
   });
 });

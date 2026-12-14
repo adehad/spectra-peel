@@ -1,6 +1,7 @@
 import { access } from "node:fs/promises";
 import { join } from "node:path";
 import { MODELS, type ModelId } from "@spectra-peel/engine";
+import { CLEANUP_WARNING } from "./cleanup";
 import { DENOISE_WARNING } from "./denoise";
 import { DENOISE_DEFAULTS, LEVELLER_DEFAULTS } from "./manifest";
 import { STAGE_MODELS, modelDirs } from "./models";
@@ -36,6 +37,11 @@ export const LEVELLER_OPTIONS: StageOptions = {
 
 /** The leveller is plain DSP, so it runs wherever the server does. */
 export const levellerCheck: StatusCheck = () => Promise.resolve({ live: true, options: LEVELLER_OPTIONS });
+
+export const CLEANUP_OPTIONS: StageOptions = { params: [], defaults: {}, warning: CLEANUP_WARNING };
+
+/** Cleanup is ffmpeg filters, so it runs wherever the server does. */
+export const cleanupCheck: StatusCheck = () => Promise.resolve({ live: true, options: CLEANUP_OPTIONS });
 
 export const ORT_BROKEN_HINT = "onnxruntime-node failed to load; reinstall the dependencies";
 

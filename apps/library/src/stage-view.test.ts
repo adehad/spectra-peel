@@ -20,6 +20,7 @@ import {
   paramChoices,
   paramValue,
   stageParamPatch,
+  cleanupFindings,
   stageState,
 } from "./stage-view";
 import { ORT_MISSING_HINT } from "./stages";
@@ -55,7 +56,30 @@ describe("stage statuses", () => {
       true,
     ]);
     expect(statuses.denoise).toEqual(await denoiseCheck(paths));
+    expect(statuses.cleanup.live).toBe(true);
     expect(statuses.singerSplit).toEqual({ live: false, hint: "coming later" });
+  });
+});
+
+describe("cleanup findings", () => {
+  it("names what the detector found, and nothing before it has run", () => {
+    const t = track();
+    expect(cleanupFindings(t)).toEqual([]);
+    const measures = {
+      seconds: 60,
+      hiss: { floorDb: -20, midFloorDb: -22, spreadDb: 5, tiltDb: 0, levelDbfs: -40 },
+      hum: { mainsHz: 60 as const, lines: [] },
+      mono: { lowCoherence: 1, highCoherence: 0.2, sideSpreadDb: 3 },
+      clip: { peakDbfs: 2, nearFullShare: 0.01, flatRuns: 3000, flatSeconds: 60 },
+    };
+    t.detection = {
+      key: "k",
+      measures,
+      plan: { declip: true, monoFold: true, notchHz: [60], denoise: { nr: 12, nf: -40, gs: 10 } },
+    };
+    expect(cleanupFindings(t)).toEqual(["hard clipping (declip)", "tape hiss", "mains hum", "mono source"]);
+    t.detection.plan = { declip: false, monoFold: false, notchHz: [] };
+    expect(cleanupFindings(t)).toEqual([]);
   });
 });
 

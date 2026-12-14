@@ -40,7 +40,7 @@ const sideOf = (key: string | undefined): Side => (key === "B" || key === "S" ? 
  * B is the last good build. While the track is stale it is labelled "previous build", and it still maps
  * through that build's own trim and gain, so positions line up. S sits on the input timeline and plays at
  * A's gain. Nothing measures S itself, since the build's input loudness is taken after the leveller and
- * ducks, so a stage that changes the level, as denoise does, plays louder or quieter on S.
+ * ducks, so a stage that changes the level, as cleanup and denoise do, plays louder or quieter on S.
  */
 export function useAb(track: Track): AbState {
   const deck = useMemo(() => new Deck(), []);

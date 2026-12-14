@@ -623,3 +623,62 @@ export class PcmSink {
     await rm(this.part, { force: true }).catch(() => undefined);
   }
 }
+
+/**
+ * Runs `input` through the ffmpeg filter graph `filters` to 48 kHz stereo 24-bit FLAC. The file appears under
+ * its name only once ffmpeg succeeds. An aborted `signal` stops ffmpeg and rejects, leaving no file.
+ */
+export async function filterToFlac(req: {
+  input: string;
+  output: string;
+  filters: string;
+  signal: AbortSignal;
+}): Promise<void> {
+  req.signal.throwIfAborted();
+  const part = partOf(req.output);
+  const child = spawn(
+    FFMPEG,
+    [
+      "-nostdin",
+      "-v",
+      "error",
+      "-y",
+      "-i",
+      req.input,
+      "-map",
+      "0:a:0",
+      "-map_metadata",
+      "-1",
+      "-af",
+      filters48k(req.filters),
+      "-ac",
+      "2",
+      "-ar",
+      String(PCM_RATE),
+      "-c:a",
+      "flac",
+      "-sample_fmt",
+      "s32",
+      part,
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  const done = exited(child);
+  const abort = (): void => void stop(child);
+  req.signal.addEventListener("abort", abort, { once: true });
+  try {
+    await done;
+    req.signal.throwIfAborted();
+    await renameReplacing(part, req.output);
+  } catch (error) {
+    await stop(child);
+    throw req.signal.aborted ? req.signal.reason : error;
+  } finally {
+    req.signal.removeEventListener("abort", abort);
+    await rm(part, { force: true });
+  }
+}
+
+/** Filters that see 48 kHz stereo whatever the input, so their sample counts and channel maps hold. */
+const filters48k = (filters: string): string =>
+  `aresample=${PCM_RATE},aformat=sample_fmts=fltp:channel_layouts=stereo,${filters}`;

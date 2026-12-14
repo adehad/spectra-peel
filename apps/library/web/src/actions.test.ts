@@ -42,7 +42,14 @@ function track(genre: string, rev = 1): Track {
     category: "c",
     info: { codec: "mp3", sampleRate: 48_000, channels: 2, bitRate: 128_000, durationSec: 10 },
     tags: { title: { value: "A", status: "confirmed" }, genre: { value: genre, status: "estimated" } },
-    stages: { chimeTrim: true, loudness: true, leveller: false, denoise: false, singerSplit: false },
+    stages: {
+      chimeTrim: true,
+      loudness: true,
+      leveller: false,
+      cleanup: false,
+      denoise: false,
+      singerSplit: false,
+    },
     rev,
     flags: [],
   };

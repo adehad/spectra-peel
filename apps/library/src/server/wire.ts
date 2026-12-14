@@ -147,6 +147,7 @@ export const STAGE_ROWS: readonly StageRow[] = [
   { key: "chimeTrim", label: "Chime trim" },
   { key: "loudness", label: "Loudness" },
   { key: "leveller", label: "Leveller" },
+  { key: "cleanup", label: "Cleanup" },
   { key: "denoise", label: "Denoise" },
   { key: "singerSplit", label: "Singer split" },
 ];
@@ -167,6 +168,7 @@ export const STAGES_UNREPORTED: StageStatuses = {
   chimeTrim: { live: false },
   loudness: { live: false },
   leveller: { live: false },
+  cleanup: { live: false },
   denoise: { live: false },
   singerSplit: { live: false },
 };

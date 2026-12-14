@@ -141,8 +141,39 @@ describe("parseStageParams", () => {
 describe("formatStages", () => {
   it("lists every stage with the leveller's params", () => {
     expect(formatStages(track("a"))).toBe(
-      "chimeTrim on, loudness on, leveller off (range 6 dB, medium), denoise off (limit 12 dB), singerSplit off",
+      "chimeTrim on, loudness on, leveller off (range 6 dB, medium), cleanup off (not measured: run analyse), " +
+        "denoise off (limit 12 dB), singerSplit off",
     );
+  });
+});
+
+describe("cleanup settings", () => {
+  it("turns cleanup on and says what it would do from the track's detection", () => {
+    const t = track("cl");
+    expect(applyStageSettings(t, ["cleanup=on"])).toBe(true);
+    expect(t.stages.cleanup).toBe(true);
+    t.detection = {
+      key: "k",
+      measures: {
+        seconds: 60,
+        hiss: { floorDb: -20, midFloorDb: -22, spreadDb: 5, tiltDb: 0, levelDbfs: -40 },
+        hum: { mainsHz: 60, lines: [] },
+        mono: { lowCoherence: 1, highCoherence: 0.2, sideSpreadDb: 3 },
+        clip: { peakDbfs: 2, nearFullShare: 0.01, flatRuns: 3000, flatSeconds: 60 },
+      },
+      plan: {
+        declip: true,
+        monoFold: true,
+        notchHz: [60.01, 120.03],
+        denoise: { nr: 19, nf: -38, gs: 10 },
+      },
+    };
+    expect(formatStages(t)).toContain(
+      "cleanup on (declip, mono fold, hum notches at 60, 120 Hz, hiss reduced by up to 19 dB)",
+    );
+    t.detection.plan = { declip: false, monoFold: false, notchHz: [] };
+    expect(formatStages(t)).toContain("cleanup on (nothing found to clean)");
+    expect(() => applyStageSettings(t, ["cleanup=on", "nr=12"])).toThrow("cleanup has no parameters");
   });
 });
 

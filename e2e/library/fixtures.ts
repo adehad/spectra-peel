@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { expect, test as base, type Locator, type Page } from "@playwright/test";
 import type { Paths } from "../../apps/library/src/build";
+import type { Track } from "../../apps/library/src/manifest";
 import { startServer, type Running } from "../../apps/library/src/server/main";
 import { isRecord } from "../../apps/library/src/server/wire";
 import { FIXTURE_RAW, copyOut, type Fixture } from "../../apps/library/src/testing/fixture";
@@ -48,6 +49,19 @@ const removeTree = (path: string): Promise<void> => rm(path, { recursive: true, 
 export function library(): FixtureLibrary {
   if (current === undefined) throw new Error("this spec file did not call useFixtureLibrary()");
   return current.library;
+}
+
+/**
+ * Changes pipeline-owned fields of a track in the running library, for state the fixture's audio cannot
+ * produce. Open the track afterwards: pages already showing it are not told.
+ */
+export async function changeTrack(id: string, change: (track: Track) => void): Promise<void> {
+  if (current === undefined) throw new Error("this spec file did not call useFixtureLibrary()");
+  await current.running.app.store.mutate((manifest) => {
+    const track = manifest.tracks.find((t) => t.id === id);
+    if (track === undefined) throw new Error(`no track ${id}`);
+    change(track);
+  });
 }
 
 /** Playwright's `test`, with `baseURL` pointing at the spec file's own server. */

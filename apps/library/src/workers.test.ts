@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { Analysis, Track } from "./manifest";
+import { DEFAULT_STAGES, type Analysis, type Track } from "./manifest";
 import { NO_TEMPLATES } from "./testing/fixture";
 import {
   TrackJobError,
@@ -71,7 +71,7 @@ const TRACK: Track = {
   category: "Dhikr",
   info: { codec: "pcm_s16le", sampleRate: 48_000, channels: 1, bitRate: 768_000, durationSec: 4 },
   tags: {},
-  stages: { chimeTrim: false, loudness: true, leveller: false, denoise: false, singerSplit: false },
+  stages: { ...DEFAULT_STAGES, chimeTrim: false },
   rev: 0,
   flags: [],
 };

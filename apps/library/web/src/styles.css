@@ -590,6 +590,14 @@ select {
   color: var(--dim);
 }
 
+.suggestion {
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  color: var(--accent);
+  font-size: 0.85em;
+}
+
 .stage .disabled {
   color: var(--dim);
 }

@@ -33,6 +33,7 @@ export interface Stages {
   chimeTrim: boolean;
   loudness: boolean;
   leveller: boolean;
+  cleanup: boolean;
   denoise: boolean;
   singerSplit: boolean;
 }
@@ -41,9 +42,13 @@ export const DEFAULT_STAGES: Stages = {
   chimeTrim: true,
   loudness: true,
   leveller: false,
+  cleanup: false,
   denoise: false,
   singerSplit: false,
 };
+
+/** Stored stages with any stage they lack at its default; a manifest may predate a stage. */
+export const withDefaultStages = (stored: Partial<Stages>): Stages => ({ ...DEFAULT_STAGES, ...stored });
 
 export type LevellerSpeed = "slow" | "medium" | "fast";
 
@@ -106,6 +111,7 @@ export interface StageResult {
 
 export interface StageResults {
   leveller?: LevellerResult;
+  cleanup?: StageResult;
   denoise?: StageResult;
 }
 
@@ -306,6 +312,19 @@ export interface KeyEdits {
 }
 
 /**
+ * The stages a build key hashes, in a fixed order. `cleanup` counts only while on, so tracks stored without it
+ * keep their keys; its effect on the audio reaches the key through the input part anyway.
+ */
+const keyedStages = ({ chimeTrim, loudness, leveller, denoise, singerSplit, cleanup }: Stages): object => ({
+  chimeTrim,
+  loudness,
+  leveller,
+  denoise,
+  singerSplit,
+  ...(cleanup ? { cleanup } : {}),
+});
+
+/**
  * `stamps` fingerprint the files a build reads (input, cover, templates) so edits to them force a rebuild.
  * `analysisStamp` is the input stamp of the analysis the build uses. Edits that change nothing in the
  * output add nothing, so ignoring an event or a duck outside the trim keeps the key.
@@ -325,7 +344,7 @@ export function buildKey(
       JSON.stringify([
         PIPELINE_VERSION,
         inputPath,
-        track.stages,
+        keyedStages(track.stages),
         values,
         track.channel,
         track.sourceUrl,
@@ -345,7 +364,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
-type StoredTrack = Omit<Track, "rev"> & { rev?: number; outputSuffix?: number };
+type StoredTrack = Omit<Track, "rev" | "stages"> & {
+  rev?: number;
+  outputSuffix?: number;
+  stages: Partial<Stages>;
+};
 
 interface StoredManifest {
   version: 1 | 2;
@@ -388,7 +411,12 @@ function isStoredManifest(value: unknown): value is StoredManifest {
  */
 function upgrade(stored: StoredManifest): Manifest {
   const tracks = stored.tracks.map((t): Track => {
-    const track: Track = { ...t, rev: t.rev ?? 0, flags: t.flags.filter((f) => f !== "duplicate") };
+    const track: Track = {
+      ...t,
+      stages: withDefaultStages(t.stages),
+      rev: t.rev ?? 0,
+      flags: t.flags.filter((f) => f !== "duplicate"),
+    };
     Reflect.deleteProperty(track, "outputSuffix");
     return track;
   });

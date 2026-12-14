@@ -2,7 +2,16 @@ import type { Locator, Page } from "@playwright/test";
 import { modelDirs } from "../../apps/library/src/models";
 import { isTrackDetail } from "../../apps/library/src/server/wire";
 import { STEMS_MODEL_VAR, addStemsModel, stemsModelFile } from "../../apps/library/src/testing/models";
-import { expect, library, openFirstTrack, openTrack, rebuild, test, useFixtureLibrary } from "./fixtures";
+import {
+  changeTrack,
+  expect,
+  library,
+  openFirstTrack,
+  openTrack,
+  rebuild,
+  test,
+  useFixtureLibrary,
+} from "./fixtures";
 
 useFixtureLibrary();
 
@@ -55,6 +64,39 @@ test("denoise asks for HT-Demucs, then shows its warning, runs on request and re
   await expect(page.getByTestId("stage-state-denoise")).toContainText("done in", { timeout: 120_000 });
   await page.getByRole("button", { name: "S", exact: true }).click();
   await expect(page.getByRole("button", { name: "S", exact: true })).toHaveAttribute("aria-pressed", "true");
+});
+
+test("suggests cleanup where the analysis found damage, then applies its steps on request", async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  await changeTrack(library().ids.clicky, (track) => {
+    track.detection = {
+      key: "e2e",
+      measures: {
+        seconds: 24,
+        hiss: { floorDb: -20, midFloorDb: -23, spreadDb: 5, tiltDb: 0, levelDbfs: -40 },
+        hum: { mainsHz: 60, lines: [] },
+        mono: { lowCoherence: 1, highCoherence: 0.2, sideSpreadDb: 3 },
+        clip: { peakDbfs: 2, nearFullShare: 0.01, flatRuns: 1000, flatSeconds: 24 },
+      },
+      plan: { declip: true, monoFold: true, notchHz: [60.01], denoise: { nr: 12, nf: -40, gs: 10 } },
+    };
+  });
+  await openTrack(page, "Clicky");
+  const cleanup = stages(page).getByRole("checkbox", { name: /^Cleanup/ });
+  const suggestion = page.getByTestId("stage-suggestion-cleanup");
+  await expect(suggestion).toHaveText("suggested: hard clipping (declip), tape hiss, mains hum, mono source");
+  await cleanup.click();
+  await expect(cleanup).toBeChecked();
+  await expect(suggestion).toHaveCount(0);
+  await expect(page.getByTestId("cleanup-steps")).toHaveText(
+    "Steps: declip, mono fold, hum notches at 60 Hz, hiss reduced by up to 12 dB.",
+  );
+  await expect(page.getByTestId("stage-state-cleanup")).toHaveText("not run");
+  const run = await page.request.post("/api/stages/run", { data: { ids: [library().ids.clicky] } });
+  expect(run.status()).toBe(202);
+  await expect(page.getByTestId("stage-state-cleanup")).toContainText("done in", { timeout: 60_000 });
 });
 
 test("shows a range set from the CLI that is not one of the choices", async ({ page, request }) => {

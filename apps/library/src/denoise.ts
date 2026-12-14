@@ -6,7 +6,7 @@ import { PCM_RATE, PcmSink, pcmBlocks } from "./ffmpeg";
 import { denoiseParams } from "./manifest";
 import { STAGE_MODELS, modelDirs } from "./models";
 import { createNodeSession, ortDevice } from "./ort";
-import { stageFile, type AudioStage, type StageStep } from "./stages";
+import { ORT_MISSING_HINT, stageFile, type AudioStage, type StageStep } from "./stages";
 import { VocalRemix, type VocalFilter } from "./vocal-remix";
 
 export const DENOISE_VERSION = 2;
@@ -101,21 +101,23 @@ export const denoiseStage: AudioStage = {
     return (await exists(file)) ? { file, key } : undefined;
   },
   async run(ctx) {
+    const { ort } = ctx;
+    if (ort === null) throw new Error(ORT_MISSING_HINT);
     const started = performance.now();
     const relative = stageFile(ctx.track.id, "denoise", ctx.key, ".flac");
     const file = join(ctx.outDir, relative);
     await mkdir(dirname(file), { recursive: true });
     const dirs = modelDirs(ctx.outDir);
-    const separator = await createNodeSession(ctx.ort, "htdemucs-stems", dirs);
+    const separator = await createNodeSession(ort, "htdemucs-stems", dirs);
     try {
-      const voice = await createNodeSession(ctx.ort, "dfn3-stream", dirs);
+      const voice = await createNodeSession(ort, "dfn3-stream", dirs);
       try {
         await denoiseFile({
           input: ctx.input.file,
           output: file,
           limitDb: denoiseParams(ctx.track).limitDb,
-          separator: new OrtDemucs(ctx.ort, separator),
-          vocalFilter: () => new Dfn3Stream(new OrtDfn3(ctx.ort, voice)),
+          separator: new OrtDemucs(ort, separator),
+          vocalFilter: () => new Dfn3Stream(new OrtDfn3(ort, voice)),
           totalFrames: Math.round(ctx.input.durationSec * PCM_RATE),
           progress: ctx.progress,
           signal: ctx.signal,

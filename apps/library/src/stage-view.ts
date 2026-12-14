@@ -1,5 +1,6 @@
 /** The client imports this file, so it may only import types. */
 import type { Stages, Track } from "./manifest";
+import type { CleanupPlan } from "./tape";
 
 export interface ParamChoice {
   value: string | number | null;
@@ -71,6 +72,30 @@ export function curvePoints(
   return points.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(" ");
 }
 
+/** The steps of a cleanup plan in words, in the order the stage applies them. */
+export function cleanupSteps(plan: CleanupPlan): string[] {
+  const steps: string[] = [];
+  if (plan.declip) steps.push("declip");
+  if (plan.monoFold) steps.push("mono fold");
+  if (plan.notchHz.length > 0) {
+    steps.push(`hum notches at ${plan.notchHz.map((hz) => String(Math.round(hz))).join(", ")} Hz`);
+  }
+  if (plan.denoise !== undefined) steps.push(`hiss reduced by up to ${plan.denoise.nr} dB`);
+  return steps;
+}
+
+/** What the tape detector found that the cleanup stage would fix; empty when nothing or not yet measured. */
+export function cleanupFindings(track: Track): string[] {
+  const plan = track.detection?.plan;
+  if (plan === undefined) return [];
+  return [
+    plan.declip ? "hard clipping (declip)" : undefined,
+    plan.denoise === undefined ? undefined : "tape hiss",
+    plan.notchHz.length === 0 ? undefined : "mains hum",
+    plan.monoFold ? "mono source" : undefined,
+  ].filter((f) => f !== undefined);
+}
+
 function stageParamsOf(track: Track, id: keyof Stages): Record<string, unknown> {
   const params = track.stageParams;
   return id === "leveller" || id === "denoise" || id === "singerSplit" ? { ...params?.[id] } : {};
@@ -119,7 +144,7 @@ export function stageParamPatch(
 }
 
 /** Stages that turn the input into a new audio file, in build order. */
-export const AUDIO_STAGE_NAMES = ["denoise"] as const satisfies readonly (keyof Stages)[];
+export const AUDIO_STAGE_NAMES = ["cleanup", "denoise"] as const satisfies readonly (keyof Stages)[];
 export type AudioStageName = (typeof AUDIO_STAGE_NAMES)[number];
 export const isAudioStageName = (value: unknown): value is AudioStageName =>
   AUDIO_STAGE_NAMES.some((n) => n === value);

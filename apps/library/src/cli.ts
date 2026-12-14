@@ -27,6 +27,7 @@ import {
   undropTrack,
   type EditCommand,
 } from "./curate";
+import { CLEANUP_WARNING } from "./cleanup";
 import { DENOISE_WARNING } from "./denoise";
 import { downloadTrack, fetchTrackMeta, isFetchableUrl, tracksToDownload } from "./download";
 import { inputDuration } from "./envelope";
@@ -633,6 +634,7 @@ async function main(): Promise<void> {
         const track = findTrack(m, id);
         const changed = applyStageSettings(track, tokens);
         console.log(`${changed ? "updated" : "unchanged"} ${id}: ${formatStages(track)}`);
+        if (track.stages.cleanup) console.warn(CLEANUP_WARNING);
         if (track.stages.denoise) console.warn(DENOISE_WARNING);
       });
     }

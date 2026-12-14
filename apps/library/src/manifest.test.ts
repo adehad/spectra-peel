@@ -129,6 +129,20 @@ describe("buildKey", () => {
     expect(key(a)).toBe(key(b));
   });
 
+  it("keeps the key of a track with cleanup off, wherever cleanup sits in its stages", async () => {
+    const a = track();
+    expect(key(a)).toBe("099efddb2cdb2eac");
+    const { cleanup: _off, ...stored } = a.stages;
+    const path = join(dir, "no-cleanup.json");
+    await writeFile(path, JSON.stringify({ ...newManifest([a]), tracks: [{ ...a, stages: stored }] }));
+    const loaded = (await loadManifest(path)).tracks[0];
+    if (loaded === undefined) throw new Error("no track");
+    expect(loaded.stages.cleanup).toBe(false);
+    expect(key(loaded)).toBe(key(a));
+    loaded.stages.cleanup = true;
+    expect(key(loaded)).not.toBe(key(a));
+  });
+
   it("adds stage parts to the hash only when there are any", () => {
     const a = track();
     expect(buildKey(a, "in.mp3", [], [], STAMP, noEdits, {})).toBe(key(a));

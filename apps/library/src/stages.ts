@@ -20,7 +20,7 @@ import {
 } from "./manifest";
 import { modelDirs, unavailableHint } from "./models";
 import type { OrtLoader, OrtNode } from "./ort";
-import type { AudioStageName } from "./stage-view";
+import { cleanupSteps, type AudioStageName } from "./stage-view";
 
 export const stagesRoot = (outDir: string): string => join(outDir, "stages");
 
@@ -47,7 +47,9 @@ export function stageNames(track: Track): string[] {
   if (r === undefined) return [];
   const names: string[] = [];
   if (r.leveller !== undefined) names.push(basename(r.leveller.envelope));
-  if (r.denoise !== undefined && r.denoise.file !== "") names.push(basename(r.denoise.file));
+  for (const result of [r.cleanup, r.denoise]) {
+    if (result !== undefined && result.file !== "") names.push(basename(result.file));
+  }
   return names;
 }
 
@@ -86,11 +88,19 @@ export async function pruneStages(manifest: Manifest, outDir: string): Promise<s
 
 type StageName = keyof Stages;
 
-const STAGE_NAMES: readonly StageName[] = ["chimeTrim", "loudness", "leveller", "denoise", "singerSplit"];
+const STAGE_NAMES: readonly StageName[] = [
+  "chimeTrim",
+  "loudness",
+  "leveller",
+  "cleanup",
+  "denoise",
+  "singerSplit",
+];
 const AVAILABLE: ReadonlySet<StageName> = new Set<StageName>([
   "chimeTrim",
   "loudness",
   "leveller",
+  "cleanup",
   "denoise",
 ]);
 export const RANGE_MAX_DB = 12;
@@ -217,9 +227,18 @@ export function formatStages(track: Track): string {
     `chimeTrim ${on("chimeTrim")}`,
     `loudness ${on("loudness")}`,
     `leveller ${on("leveller")} (range ${l.rangeDb} dB, ${l.speed})`,
+    `cleanup ${on("cleanup")} (${cleanupSummary(track)})`,
     `denoise ${on("denoise")} (${d.limitDb === null ? "no limit" : `limit ${d.limitDb} dB`})`,
     `singerSplit ${on("singerSplit")}`,
   ].join(", ");
+}
+
+/** What the cleanup stage would do for this track, from its stored detection. */
+function cleanupSummary(track: Track): string {
+  const plan = track.detection?.plan;
+  if (plan === undefined) return "not measured: run analyse";
+  const steps = cleanupSteps(plan);
+  return steps.length === 0 ? "nothing found to clean" : steps.join(", ");
 }
 
 /** A file on the input timeline, and the key that names its contents. */
@@ -237,7 +256,8 @@ export interface StageRunContext {
   outDir: string;
   input: StageInput;
   key: string;
-  ort: OrtNode;
+  /** Null for a stage that declares no models, which runs without onnxruntime-node. */
+  ort: OrtNode | null;
   progress: (fraction: number) => void;
   log: (message: string) => void;
   /** Aborted when the caller stops the job; the stage throws and leaves no output behind. */
@@ -410,7 +430,7 @@ async function runStage(
   track: Track,
   key: string,
   input: StageInput,
-  ort: OrtNode,
+  ort: OrtNode | null,
   ctx: ChainContext,
 ): Promise<StageStep> {
   return modelLane.run(async () => {
@@ -462,6 +482,8 @@ export async function effectiveInput(track: Track, input: StageInput, ctx: Chain
         const cached = ctx.force ? undefined : await stage.cached(track, key, step, ctx.outDir);
         if (cached !== undefined) {
           step = cached;
+        } else if (stage.models.length === 0) {
+          step = await runStage(stage, track, key, { ...step, durationSec: input.durationSec }, null, ctx);
         } else {
           const missing = await unavailableHint(stage.models, modelDirs(ctx.outDir));
           if (missing !== undefined) {

@@ -1,7 +1,8 @@
 import type { ComponentType } from "react";
-import type { Stages } from "../../src/manifest";
+import type { Stages, Track } from "../../src/manifest";
+import { cleanupFindings } from "../../src/stage-view";
 import { LevellerOverlay } from "./stages/LevellerCurve";
-import { DenoisePanel, LevellerPanel } from "./stages/StageParamsPanel";
+import { CleanupPanel, DenoisePanel, LevellerPanel } from "./stages/StageParamsPanel";
 
 export interface TrackPanelProps {
   trackId: string;
@@ -10,7 +11,16 @@ export interface TrackPanelProps {
 /** Drawn under a stage's toggle while the stage is on, for its parameters, state and run time. */
 export const STAGE_PANELS: Partial<Record<keyof Stages, ComponentType<TrackPanelProps>>> = {
   leveller: LevellerPanel,
+  cleanup: CleanupPanel,
   denoise: DenoisePanel,
+};
+
+/** Why the analysis suggests turning a stage on, shown beside its toggle while it is off. */
+export const STAGE_SUGGESTIONS: Partial<Record<keyof Stages, (track: Track) => string | undefined>> = {
+  cleanup: (track) => {
+    const findings = cleanupFindings(track);
+    return findings.length === 0 ? undefined : `suggested: ${findings.join(", ")}`;
+  },
 };
 
 /** Where the built output sits on `BuildStrip`, in CSS pixels. Output time `t` is at `x0 + t * pxPerSec`. */

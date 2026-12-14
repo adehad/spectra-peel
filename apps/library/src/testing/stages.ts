@@ -22,7 +22,7 @@ export interface HalvingStage {
 }
 
 export interface HalvingOptions {
-  /** Models the stage declares; none by default, so it runs anywhere onnxruntime-node loads. */
+  /** Models the stage declares; none by default, so it runs without onnxruntime-node. */
   models?: readonly ModelId[];
   /** Runs after each block is written, before the stage checks its signal for the next. */
   afterBlock?: () => void;

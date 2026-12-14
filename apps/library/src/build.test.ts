@@ -814,7 +814,7 @@ describe("audio stages in the build", () => {
     const p = isolated("out-stage-unavailable");
     const track = await duckTrack();
     track.stages.denoise = true;
-    const { stage } = halvingStage();
+    const { stage } = halvingStage(false, { models: ["dfn3-stream"] });
     const outcome = await buildTrack(track, {
       ...ctx(newManifest([track]), p),
       stages: [stage],

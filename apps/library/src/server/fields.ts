@@ -1,5 +1,6 @@
 import {
   DEFAULT_STAGES,
+  withDefaultStages,
   type Edits,
   type StageParams,
   type Stages,
@@ -78,8 +79,12 @@ function isTags(value: unknown): value is Tags {
   );
 }
 
-function isStages(value: unknown): value is Stages {
-  return isRecord(value) && Object.keys(DEFAULT_STAGES).every((key) => typeof value[key] === "boolean");
+/** Every stage present is a boolean; a snapshot taken before a stage existed lacks it. */
+function isStoredStages(value: unknown): value is Partial<Stages> {
+  return (
+    isRecord(value) &&
+    Object.keys(DEFAULT_STAGES).every((key) => value[key] === undefined || typeof value[key] === "boolean")
+  );
 }
 
 function isDuck(value: unknown): boolean {
@@ -117,8 +122,8 @@ export function setField(track: Track, field: UserField, value: unknown): void {
       track.tags = structuredClone(value);
       return;
     case "stages":
-      if (!isStages(value)) invalid(field);
-      track.stages = structuredClone(value);
+      if (!isStoredStages(value)) invalid(field);
+      track.stages = withDefaultStages(value);
       return;
     case "stageParams":
       if (value === null) delete track.stageParams;
