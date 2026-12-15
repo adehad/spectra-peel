@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 import type { Dirent } from "node:fs";
 import { access, mkdir, readdir, rm, rmdir, stat } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative as relativeTo, resolve, sep } from "node:path";
-import { PeaksBuilder, type LoudnessResult } from "@spectra-peel/engine";
-import { analyseInput, saveOutputPeaks } from "./analyse";
+import type { LoudnessResult } from "@spectra-peel/engine";
+import { analyseInput, peaksCurrent, peaksFile, saveOutputPeaks } from "./analyse";
 import { AUDIO_STAGES } from "./audiostages";
 import { CHIME_DETECTOR_VERSION, detectTrim, type loadTemplates } from "./chime";
 import { DuckEnvelope, appliedEdits, effectiveTrim, inputDuration, splitDucks } from "./envelope";
@@ -31,6 +31,7 @@ import {
   type Track,
 } from "./manifest";
 import { safeFileName } from "./names";
+import { PeaksBuilder } from "./peaks";
 import type { AudioStageName } from "./stage-view";
 import { loadOrt, type OrtLoader } from "./ort";
 import { renameReplacing } from "./replace";
@@ -273,7 +274,10 @@ async function trimKey(track: Track, paths: Paths, templates: LoadedTemplates): 
     .slice(0, 16);
 }
 
-/** Reanalyses when the input, chime stage, detector or templates changed since the stored analysis. */
+/**
+ * Reanalyses when the input, chime stage, detector or templates changed since the stored analysis, or its
+ * peaks are missing or in an older format.
+ */
 export async function analyseTrack(
   track: Track,
   paths: Paths,
@@ -285,7 +289,13 @@ export async function analyseTrack(
   const inputStamp = knownStamp ?? (await stamp(input));
   const key = await trimKey(track, paths, templates);
   const current = track.analysis;
-  if (!force && current !== undefined && current.inputStamp === inputStamp && current.trimKey === key) {
+  if (
+    !force &&
+    current !== undefined &&
+    current.inputStamp === inputStamp &&
+    current.trimKey === key &&
+    (await peaksCurrent(join(paths.out, peaksFile(track.id))))
+  ) {
     return current;
   }
   const durationSec = inputDuration(track);
@@ -547,7 +557,7 @@ export async function buildTrack(
   const channels = Math.max(1, Math.min(track.info.channels, 2));
   // Stage outputs are always stereo, so a mono source is mixed back to mono.
   const encodeChannels = source.file === input ? {} : { channels };
-  let outputPeaks = new PeaksBuilder();
+  let outputPeaks = new PeaksBuilder(PCM_RATE);
   try {
     const done = await encodeWithPeakCheck(
       { gainDb, ...(limitDbfs === undefined ? {} : { limitDbfs }) },
@@ -566,7 +576,7 @@ export async function buildTrack(
           });
         }
         // Peaks of the decoded output, so they match what the peaks route would decode from the file.
-        const peaks = new PeaksBuilder();
+        const peaks = new PeaksBuilder(PCM_RATE);
         outputPeaks = peaks;
         return measureLoudness(part, { startSec: 0, endSec: lengthSec + 1 }, (planes) => peaks.push(planes));
       },

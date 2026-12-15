@@ -1,13 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { deserializePeaks } from "@spectra-peel/engine";
 import { File } from "node-taglib-sharp";
 import { afterAll, beforeAll, describe, expect, inject, it } from "vitest";
 import { outputPeaksFile, peaksFile } from "../analyse";
 import { FFMPEG } from "../bins";
 import { coversDir, libraryDir, type Paths } from "../build";
+import { PEAKS_VERSION, deserializePeaks, peaksVersion } from "../peaks";
 import { copyOut } from "../testing/fixture";
 import { EventReader, startOn } from "../testing/server";
 import { removeTemp } from "../testing/temp";
@@ -166,7 +166,7 @@ describe("GET /api/peaks/:id", () => {
     expect(new TextDecoder().decode(await audio.arrayBuffer())).toBe("OggS");
   });
 
-  it("serves the output peaks the build wrote, and decodes them when a build left none", async () => {
+  it("serves the output peaks the build wrote, and decodes them when a build left none or an older format", async () => {
     const id = fixture.ids.arabic;
     await build([id]);
     const key = running.app.store.track(id)?.result?.key;
@@ -183,6 +183,10 @@ describe("GET /api/peaks/:id", () => {
     expect(decoded.status).toBe(200);
     expect(deserializePeaks(await decoded.arrayBuffer()).totalSamples).toBeGreaterThan(5 * PEAKS_RATE);
     expect(existsSync(file)).toBe(true);
+
+    writeFileSync(file, new Uint8Array(new Float64Array([PEAKS_VERSION - 1, 0, 0]).buffer));
+    expect((await get(`/api/peaks/${id}?which=out`)).status).toBe(200);
+    expect(peaksVersion(new Uint8Array(readFileSync(file)).buffer)).toBe(PEAKS_VERSION);
   });
 
   it("leaves the manifest file alone when the analysis has not changed", async () => {

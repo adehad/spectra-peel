@@ -1,17 +1,12 @@
-import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, open, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, join } from "node:path";
-import {
-  LoudnessMeter,
-  PeaksBuilder,
-  Resampler,
-  serializePeaks,
-  type PeaksPyramid,
-} from "@spectra-peel/engine";
+import { LoudnessMeter, Resampler } from "@spectra-peel/engine";
 import { CHIME_RATE } from "./chime";
 import { EVENT_WINDOW_SEC, findEvents } from "./events";
 import { PCM_RATE, streamPcm, type Trim } from "./ffmpeg";
 import { CoarseFingerprinter } from "./fingerprint";
 import type { Analysis } from "./manifest";
+import { PEAKS_VERSION, PeaksBuilder, peaksVersion, serializePeaks, type Peaks } from "./peaks";
 import { renameReplacing } from "./replace";
 
 export interface AnalyseRequest {
@@ -36,6 +31,23 @@ export const outputPeaksFile = (id: string, key: string): string =>
 
 const CHANNELS = 2;
 
+/** Whether `path` holds peaks in the current format; false when it is missing or older. */
+export async function peaksCurrent(path: string): Promise<boolean> {
+  let file;
+  try {
+    file = await open(path, "r");
+  } catch {
+    return false;
+  }
+  try {
+    const head = new ArrayBuffer(8);
+    const { bytesRead } = await file.read(new Uint8Array(head), 0, 8, 0);
+    return bytesRead === 8 && peaksVersion(head) === PEAKS_VERSION;
+  } finally {
+    await file.close();
+  }
+}
+
 /** Writes every file to a temporary sibling first, then renames them in order; a failure removes the temporaries. */
 async function writeAtomically(files: readonly (readonly [string, Uint8Array])[]): Promise<void> {
   const temps = files.map(([path]) => `${path}.${process.pid}.tmp`);
@@ -49,12 +61,7 @@ async function writeAtomically(files: readonly (readonly [string, Uint8Array])[]
 }
 
 /** Writes one build's output peaks and removes the track's others, so it keeps only its current build's. */
-export async function saveOutputPeaks(
-  outDir: string,
-  id: string,
-  key: string,
-  peaks: PeaksPyramid,
-): Promise<void> {
+export async function saveOutputPeaks(outDir: string, id: string, key: string, peaks: Peaks): Promise<void> {
   const file = join(outDir, outputPeaksFile(id, key));
   const dir = join(outDir, "analysis");
   await mkdir(dir, { recursive: true });
@@ -71,7 +78,7 @@ export async function analyseInput(req: AnalyseRequest): Promise<Analysis> {
   const endFrame = Math.round(req.trim.endSec * PCM_RATE);
   const windowFrames = Math.round(EVENT_WINDOW_SEC * PCM_RATE);
   const meter = new LoudnessMeter(PCM_RATE, CHANNELS);
-  const peaks = new PeaksBuilder();
+  const peaks = new PeaksBuilder(PCM_RATE);
   const resampler = new Resampler(PCM_RATE, CHIME_RATE);
   const fingerprint = new CoarseFingerprinter();
   const windowPeaksDb: number[] = [];

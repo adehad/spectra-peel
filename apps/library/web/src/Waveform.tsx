@@ -1,9 +1,10 @@
-import { peaksForRange, type PeaksPyramid } from "@spectra-peel/engine";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Trim } from "../../src/ffmpeg";
 import type { PeakEvent, Track } from "../../src/manifest";
+import { peaksForRange, type Peaks } from "../../src/peaks";
 import { PEAKS_RATE, eventStatuses, type EventStatus } from "../../src/server/wire";
 import { errorText, notify, refreshTrack, retryDownload } from "./actions";
+import { bandEdges } from "./bands";
 import { cx, formatDb, formatTime } from "./format";
 import {
   clamp,
@@ -41,7 +42,7 @@ const noop = (): void => undefined;
 function drawWave(
   canvas: HTMLCanvasElement,
   size: CanvasSize,
-  peaks: PeaksPyramid,
+  peaks: Peaks,
   view: View,
   trim: Trim,
   staleTrim: Trim | undefined,
@@ -58,13 +59,18 @@ function drawWave(
   const x0 = Math.round(timeToX(from / PEAKS_RATE, view, width));
   const columns = Math.round(timeToX(to / PEAKS_RATE, view, width)) - x0;
   if (columns > 0 && to > from) {
-    const cols = peaksForRange(peaks, from, to, columns);
+    const edges = bandEdges(peaksForRange(peaks, from, to, columns), peaks.typical);
     const mid = height / 2;
-    ctx.fillStyle = palette.wave;
-    for (let c = 0; c < columns; c++) {
-      const lo = cols[2 * c] ?? 0;
-      const hi = cols[2 * c + 1] ?? 0;
-      ctx.fillRect(x0 + c, mid - hi * mid, 1, Math.max(1, (hi - lo) * mid));
+    const colours = [palette["band-low"], palette["band-mid"], palette["band-high"]];
+    for (const [band, colour] of colours.entries()) {
+      ctx.fillStyle = colour;
+      for (let c = 0; c < columns; c++) {
+        const outer = (edges[c * 3 + band] ?? 0) * mid;
+        const inner = band === 0 ? 0 : (edges[c * 3 + band - 1] ?? 0) * mid;
+        if (outer <= inner) continue;
+        ctx.fillRect(x0 + c, mid - outer, 1, outer - inner);
+        ctx.fillRect(x0 + c, mid + inner, 1, outer - inner);
+      }
     }
   }
   ctx.fillStyle = palette.trimmed;
@@ -128,7 +134,7 @@ function Marker({ event, view, status, selected, onSelect }: MarkerProps) {
 interface StripProps {
   label: string;
   className: string;
-  peaks: PeaksPyramid;
+  peaks: Peaks;
   view: View;
   trim: Trim;
   staleTrim: Trim | undefined;
@@ -210,7 +216,7 @@ function WaveformBody({
   onSeek,
   underOverview,
   children,
-}: WaveformProps & { peaks: PeaksPyramid }) {
+}: WaveformProps & { peaks: Peaks }) {
   const duration = peaks.totalSamples / PEAKS_RATE;
   const whole = useMemo<View>(() => ({ start: 0, end: duration }), [duration]);
   const [view, setView] = useState<View>(whole);

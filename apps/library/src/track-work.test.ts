@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { peaksFile } from "./analyse";
 import { libraryDir, type Paths } from "./build";
 import { allocatePath, desiredPath } from "./ledger";
 import { newManifest, type Manifest, type Track } from "./manifest";
+import { PEAKS_VERSION, peaksVersion } from "./peaks";
 import { scan } from "./scan";
 import { writeAudio } from "./testing/audio";
 import { NO_TEMPLATES } from "./testing/fixture";
@@ -104,6 +105,26 @@ describe("runTrackJob", () => {
     );
     expect(skipped.outcome).toBe("unchanged");
     expect(skipped.detection).toBeUndefined();
+  });
+
+  it("redoes an analysis whose peaks are in an older format, to the same analysis", async () => {
+    const track = only();
+    applyTrackOutput(
+      track,
+      await runTrackJob(
+        message({ kind: "analyse", track: structuredClone(track), force: false, detect: false }),
+        quiet,
+      ),
+    );
+    const peaks = join(paths.out, peaksFile(track.id));
+    writeFileSync(peaks, new Uint8Array(new Float64Array([PEAKS_VERSION - 1, 0, 0]).buffer));
+    const output = await runTrackJob(
+      message({ kind: "analyse", track: structuredClone(track), force: false, detect: false }),
+      quiet,
+    );
+    expect(output.outcome).toBe("analysed");
+    expect(output.analysis).toEqual(track.analysis);
+    expect(peaksVersion(new Uint8Array(readFileSync(peaks)).buffer)).toBe(PEAKS_VERSION);
   });
 
   it("builds to the path the caller claimed, even when the ledger numbered it", async () => {

@@ -5,11 +5,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, extname, join } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { isDeepStrictEqual, promisify } from "node:util";
-import { PeaksBuilder } from "@spectra-peel/engine";
-import { outputPeaksFile, peaksFile, saveOutputPeaks } from "../analyse";
+import { outputPeaksFile, peaksCurrent, peaksFile, saveOutputPeaks } from "../analyse";
 import { coverFile, inputPath, libraryDir, sourcesDir, within, type Paths } from "../build";
 import { PCM_RATE, coverJpeg, streamPcm } from "../ffmpeg";
 import type { BuildResult, Track } from "../manifest";
+import { PeaksBuilder } from "../peaks";
 import { renameReplacing } from "../replace";
 import { applyTrackOutput, type TrackOutput } from "../track-work";
 import type { Deps } from "./app";
@@ -190,10 +190,10 @@ function unchangedBy(track: Track, output: TrackOutput): boolean {
 }
 
 /**
- * Waveform peaks. Input peaks are analysed on demand on the worker pool, so a changed input gets fresh
- * peaks. A build writes its output peaks; for an output built without them they are decoded once per build
- * key. Neither runs while a job does, since the job may be analysing or rewriting the same track's files:
- * then a cached file is served, or the answer is busy.
+ * Waveform peaks. Input peaks are analysed on demand on the worker pool, so a changed input or an older
+ * peaks format gets fresh peaks. A build writes its output peaks; for an output built without current ones
+ * they are decoded once per build key. Neither runs while a job does, since the job may be analysing or
+ * rewriting the same track's files: then a cached file is served, or the answer is busy.
  */
 class Peaks {
   private readonly deps: Deps;
@@ -209,20 +209,19 @@ class Peaks {
 
   async input(track: Track): Promise<string> {
     const file = inside(this.dir, join(this.deps.paths.out, peaksFile(track.id)));
-    const cached = track.analysis !== undefined && (await exists(file));
-    if (this.deps.runner.running && cached) return file;
-    await this.deps.runner.whileIdle(() => this.once.run(file, () => this.analyse(track.id, !cached)));
+    if (this.deps.runner.running && track.analysis !== undefined && (await peaksCurrent(file))) return file;
+    await this.deps.runner.whileIdle(() => this.once.run(file, () => this.analyse(track.id)));
     return file;
   }
 
-  private async analyse(id: string, force: boolean): Promise<void> {
+  private async analyse(id: string): Promise<void> {
     const { paths, templates, workers, store } = this.deps;
     const track = store.track(id);
     if (track === undefined) throw notFound(`no track ${id}`);
     let output: TrackOutput;
     try {
       output = await workers.run(
-        { kind: "analyse", track: structuredClone(track), force, detect: false },
+        { kind: "analyse", track: structuredClone(track), force: false, detect: false },
         { paths, templates },
       );
     } catch (error) {
@@ -244,11 +243,11 @@ class Peaks {
     const result = built(track);
     const source = outputFile(result, this.deps.paths);
     const file = inside(this.dir, join(this.deps.paths.out, outputPeaksFile(track.id, result.key)));
-    if (await exists(file)) return file;
+    if (await peaksCurrent(file)) return file;
     if (!(await exists(source))) throw notFound("no output file");
     await this.deps.runner.whileIdle(() =>
       this.once.run(file, async () => {
-        const builder = new PeaksBuilder();
+        const builder = new PeaksBuilder(PCM_RATE);
         await streamPcm(source, { startSec: 0, endSec: Infinity }, 2, PCM_RATE, (planes) =>
           builder.push(planes),
         );

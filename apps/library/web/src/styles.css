@@ -14,7 +14,10 @@
   --danger: #b42318;
   --select: #dce6f7;
   --open: #e8eefb;
-  --wave: #2f5fa3;
+  /* Bass, mids, treble greys, treble furthest from the lane so the outline reads. */
+  --band-low: #b4b9c2;
+  --band-mid: #7e848e;
+  --band-high: #3f444d;
   --wave-out: #6b4fa3;
   --trimmed: rgba(21, 23, 28, 0.16);
   --marker: #c2410c;
@@ -44,7 +47,9 @@
     --danger: #ff8a80;
     --select: #273552;
     --open: #222c40;
-    --wave: #7fa6e8;
+    --band-low: #565d69;
+    --band-mid: #8c93a0;
+    --band-high: #d2d6dd;
     --wave-out: #b39ae8;
     --trimmed: rgba(0, 0, 0, 0.45);
     --marker: #ff9a5c;

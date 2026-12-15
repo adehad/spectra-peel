@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from "react";
 
-const TOKENS = ["wave", "wave-out", "trimmed", "marker-done", "accent", "playhead"] as const;
+const TOKENS = [
+  "band-low",
+  "band-mid",
+  "band-high",
+  "wave-out",
+  "trimmed",
+  "marker-done",
+  "accent",
+  "playhead",
+] as const;
 export type Token = (typeof TOKENS)[number];
 export type Palette = Readonly<Record<Token, string>>;
 
@@ -10,7 +19,9 @@ function readPalette(): Palette {
   const style = getComputedStyle(document.documentElement);
   const color = (token: Token): string => style.getPropertyValue(`--${token}`).trim() || "#888888";
   return {
-    wave: color("wave"),
+    "band-low": color("band-low"),
+    "band-mid": color("band-mid"),
+    "band-high": color("band-high"),
     "wave-out": color("wave-out"),
     trimmed: color("trimmed"),
     "marker-done": color("marker-done"),

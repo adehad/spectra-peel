@@ -1,4 +1,4 @@
-import { deserializePeaks, type PeaksPyramid } from "@spectra-peel/engine";
+import { deserializePeaks, type Peaks } from "../../src/peaks";
 import {
   errorCode,
   isBulkResult,
@@ -130,7 +130,7 @@ export const api = {
   },
 };
 
-export type PeaksResult = { kind: "ok"; peaks: PeaksPyramid } | { kind: "missing" } | { kind: "busy" };
+export type PeaksResult = { kind: "ok"; peaks: Peaks } | { kind: "missing" } | { kind: "busy" };
 
 export async function fetchPeaks(id: string, which: "input" | "out"): Promise<PeaksResult> {
   let res: Response;

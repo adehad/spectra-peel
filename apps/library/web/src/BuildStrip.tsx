@@ -1,7 +1,8 @@
-import { peaksForRange } from "@spectra-peel/engine";
 import { useEffect, useMemo } from "react";
 import type { BuildResult, Track } from "../../src/manifest";
+import { PEAK_STRIDE, peaksForRange } from "../../src/peaks";
 import { PEAKS_RATE, STAGE_ROWS } from "../../src/server/wire";
+import { outline } from "./bands";
 import { BUILD_OVERLAYS, type OutputGeometry } from "./extensions";
 import { inputDuration } from "../../src/envelope";
 import { usePalette } from "./palette";
@@ -47,9 +48,8 @@ function BuildStripBody({ track, result }: { track: Track; result: BuildResult }
     const mid = size.height / 2;
     ctx.fillStyle = palette["wave-out"];
     for (let c = 0; c < columns; c++) {
-      const lo = cols[2 * c] ?? 0;
-      const hi = cols[2 * c + 1] ?? 0;
-      ctx.fillRect(x0 + c, mid - hi * mid, 1, Math.max(1, (hi - lo) * mid));
+      const reach = outline(cols[c * PEAK_STRIDE] ?? 0) * mid;
+      ctx.fillRect(x0 + c, mid - reach, 1, Math.max(1, 2 * reach));
     }
   }, [ref, size, state, result, duration, palette]);
   const waiting = waitingText(state);

@@ -3,12 +3,12 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { deserializePeaks } from "@spectra-peel/engine";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
 import { analyseInput, fingerprintFile, peaksFile, type AnalyseRequest } from "./analyse";
 import { BANDS } from "./chime";
 import { readFingerprint } from "./fingerprint";
+import { deserializePeaks } from "./peaks";
 import { writeAudio } from "./testing/audio";
 import { removeTemp } from "./testing/temp";
 
