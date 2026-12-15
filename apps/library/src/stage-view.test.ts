@@ -122,6 +122,41 @@ describe("stage params from the client", () => {
   });
 });
 
+const ride = (vocalRide: { targetDb: number; maxDb: number } | null): Track => ({
+  ...track(),
+  stageParams: { denoise: { limitDb: 6, vocalRide } },
+});
+
+describe("the voice forward choice", () => {
+  it("shows off until the ride is on, then its cap", () => {
+    expect(paramValue(track(), "denoise", DENOISE_OPTIONS, "vocalRide")).toBe("null");
+    expect(paramValue(ride(null), "denoise", DENOISE_OPTIONS, "vocalRide")).toBe("null");
+    expect(paramValue(ride({ targetDb: 9, maxDb: 3 }), "denoise", DENOISE_OPTIONS, "vocalRide")).toBe("3");
+  });
+
+  it("sets the cap and keeps the target, and turns the ride off", () => {
+    expect(stageParamPatch(track(), "denoise", DENOISE_OPTIONS, "vocalRide", "6")).toEqual({
+      denoise: { limitDb: 12, vocalRide: { maxDb: 6 } },
+    });
+    const set = ride({ targetDb: 7, maxDb: 6 });
+    expect(stageParamPatch(set, "denoise", DENOISE_OPTIONS, "vocalRide", "3")).toEqual({
+      denoise: { limitDb: 6, vocalRide: { targetDb: 7, maxDb: 3 } },
+    });
+    expect(stageParamPatch(set, "denoise", DENOISE_OPTIONS, "vocalRide", "null")).toEqual({
+      denoise: { limitDb: 6, vocalRide: null },
+    });
+  });
+
+  it("adds a cap set from the CLI to the choices", () => {
+    const set = ride({ targetDb: 9, maxDb: 4.5 });
+    expect(paramChoices(set, "denoise", DENOISE_OPTIONS, "vocalRide").at(-1)).toEqual({
+      value: 4.5,
+      label: "Auto, up to +4.5 dB (set from the CLI)",
+    });
+    expect(paramValue(set, "denoise", DENOISE_OPTIONS, "vocalRide")).toBe("4.5");
+  });
+});
+
 describe("display helpers", () => {
   it("draws the curve across the visible range, 0 dB at mid height", () => {
     const curve = { hopSec: 0.1, offsetSec: 0.2, gainsDb: [0, 6, -6], minDb: -6, maxDb: 6 };
@@ -183,8 +218,11 @@ function withModelCache(run: (out: string) => Promise<void>): () => Promise<void
 describe("model stage statuses", () => {
   it("offer denoise's strength choices with the speech warning", () => {
     expect(DENOISE_OPTIONS.warning).toContain("trained on speech");
-    expect(DENOISE_OPTIONS.params[0]?.choices.map((c) => c.value)).toEqual([6, 12, null]);
-    expect(DENOISE_OPTIONS.defaults).toEqual({ limitDb: 12 });
+    expect(DENOISE_OPTIONS.params.map((p) => p.choices.map((c) => c.value))).toEqual([
+      [0, 6, 12, null],
+      [null, 3, 6],
+    ]);
+    expect(DENOISE_OPTIONS.defaults).toEqual({ limitDb: 12, vocalRide: null });
   });
 
   it("are not live while a model the stage needs is missing, and say how to fetch it", async () => {

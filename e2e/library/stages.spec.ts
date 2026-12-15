@@ -42,7 +42,7 @@ test("keeps the singer split disabled, with the server's reason", async ({ page 
   await expect(stages(page).getByText("(coming later)")).toHaveCount(1);
 });
 
-test("denoise asks for HT-Demucs, then shows its warning, runs on request and reports where it ran", async ({
+test("denoise asks for HT-Demucs, then shows its warning, runs on request with voice forward and reports where it ran", async ({
   page,
 }) => {
   test.setTimeout(180_000);
@@ -58,10 +58,16 @@ test("denoise asks for HT-Demucs, then shows its warning, runs on request and re
   await expect(denoise).toBeChecked();
   await expect(stages(page).getByRole("note")).toContainText("trained on speech");
   await expect(page.getByTestId("stage-state-denoise")).toHaveText("not run");
+  const voiceForward = page.getByRole("combobox", { name: "Denoise Voice forward" });
+  await expect(voiceForward).toHaveValue("null");
+  const saved = page.waitForResponse((r) => r.request().method() === "PATCH" && r.ok());
+  await voiceForward.selectOption("6");
+  await saved;
   await expect(page.getByRole("button", { name: "S", exact: true })).toBeVisible();
   const run = await page.request.post("/api/stages/run", { data: {} });
   expect(run.status()).toBe(202);
   await expect(page.getByTestId("stage-state-denoise")).toContainText("done in", { timeout: 120_000 });
+  await expect(voiceForward).toHaveValue("6");
   await page.getByRole("button", { name: "S", exact: true }).click();
   await expect(page.getByRole("button", { name: "S", exact: true })).toHaveAttribute("aria-pressed", "true");
 });

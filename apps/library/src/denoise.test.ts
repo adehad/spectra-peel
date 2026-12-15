@@ -12,7 +12,14 @@ import {
 import { OrtDemucs } from "@spectra-peel/ort-models";
 import { afterAll, describe, expect, it } from "vitest";
 import { buildTrack } from "./build";
-import { DENOISE_VERSION, DENOISE_WARNING, denoiseFile, denoiseStage } from "./denoise";
+import {
+  DENOISE_VERSION,
+  DENOISE_WARNING,
+  denoiseFile,
+  denoiseStage,
+  makeDenoiseStage,
+  type SplitRunner,
+} from "./denoise";
 import { PCM_RATE, pcmBlocks, probe } from "./ffmpeg";
 import { newManifest, type Track } from "./manifest";
 import { modelDirs } from "./models";
@@ -138,6 +145,18 @@ describe("the denoise stage's key", () => {
     );
   });
 
+  it("changes with the vocal ride only while it is on", () => {
+    const t = keyTrack();
+    const off = resolvedStageKey(t, "stamp", [denoiseStage]);
+    applyStageSettings(t, ["denoise=on", "vocalRide=on"]);
+    const on = resolvedStageKey(t, "stamp", [denoiseStage]);
+    expect(on).not.toBe(off);
+    applyStageSettings(t, ["denoise=on", "rideMaxDb=3"]);
+    expect(resolvedStageKey(t, "stamp", [denoiseStage])).not.toBe(on);
+    applyStageSettings(t, ["denoise=on", "vocalRide=off"]);
+    expect(resolvedStageKey(t, "stamp", [denoiseStage])).toBe(off);
+  });
+
   it("differs from the key of a DeepFilterNet3-only result, so those run again", () => {
     expect(DENOISE_VERSION).toBeGreaterThan(1);
     expect(resolvedStageKey(keyTrack(), "stamp", [denoiseStage])).not.toBe(
@@ -209,6 +228,82 @@ describe("denoiseFile", () => {
     expect(fractions[0]).toBeGreaterThanOrEqual(0.4);
     expect(fractions[1]).toBeGreaterThan(fractions[0] ?? 1);
     expect(fractions[1]).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("the denoise stage with the vocal ride", () => {
+  const outDir = join(dir, "ride-out");
+  const input = { file: audioFile("ride-in.wav", toneAndNoise(6)), key: "stamp", durationSec: 6 };
+  const splits: string[] = [];
+  const split: SplitRunner = async (ctx, files) => {
+    splits.push(files.vocals === undefined ? "mix" : "mix and vocals");
+    await denoiseFile({
+      input: ctx.input.file,
+      output: files.output,
+      ...(files.vocals === undefined ? {} : { vocalsOutput: files.vocals }),
+      limitDb: 12,
+      separator: shareSeparator,
+      vocalFilter: silencing,
+      totalFrames: 6 * PCM_RATE,
+      progress: ctx.progress,
+      signal: ctx.signal,
+    });
+  };
+  const stage = makeDenoiseStage(split);
+  const t = keyTrack();
+  t.id = "ride";
+  const run = async (): Promise<string> => {
+    const key = resolvedStageKey(t, input.key, [stage]) ?? "";
+    const step = await stage.run({
+      track: t,
+      outDir,
+      input,
+      key,
+      ort: null,
+      progress: () => undefined,
+      log: () => undefined,
+      signal: running,
+    });
+    expect(step).toEqual({ file: join(outDir, t.stageResults?.denoise?.file ?? "missing"), key });
+    return key;
+  };
+
+  it("splits once with the vocal stem kept, then reruns only the ride as it changes or turns off", async () => {
+    const off = await run();
+    expect(splits).toEqual(["mix"]);
+    expect(t.stageResults?.denoise?.split).toBeUndefined();
+    const plain = t.stageResults?.denoise?.file;
+
+    applyStageSettings(t, ["denoise=on", "vocalRide=on"]);
+    const on = await run();
+    expect(splits).toEqual(["mix", "mix and vocals"]);
+    const ridden = t.stageResults?.denoise;
+    expect(ridden?.key).toBe(on);
+    expect([ridden?.split?.key, ridden?.split?.file]).toEqual([off, plain]);
+    expect(ridden?.split?.vocals).toMatch(/vocals-/);
+    for (const file of [ridden?.file, ridden?.split?.vocals, ridden?.rideEnvelope])
+      expect(existsSync(join(outDir, file ?? "missing"))).toBe(true);
+    // The silencing filter leaves the vocal stem a quarter of the mix, well under the target.
+    expect(powerDb(await left(join(outDir, ridden?.file ?? "")))).toBeGreaterThan(
+      powerDb(await left(join(outDir, plain ?? ""))) + 1,
+    );
+
+    applyStageSettings(t, ["denoise=on", "rideMaxDb=3"]);
+    await run();
+    expect(splits).toHaveLength(2);
+    expect(t.stageResults?.denoise?.file).not.toBe(ridden?.file);
+
+    applyStageSettings(t, ["denoise=on", "vocalRide=off"]);
+    expect(await run()).toBe(off);
+    expect(splits).toHaveLength(2);
+    expect(t.stageResults?.denoise?.file).toBe(plain);
+  });
+
+  it("keeps the split when the ride fails", () => {
+    const kept = t.stageResults?.denoise?.split;
+    expect(kept).toBeDefined();
+    stage.failed(t, "k", "ride failed", 1);
+    expect(t.stageResults?.denoise).toMatchObject({ key: "k", error: "ride failed", split: kept });
   });
 });
 

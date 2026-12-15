@@ -282,6 +282,18 @@ async function readEnvelope(path: string): Promise<Float32Array | undefined> {
   }
 }
 
+/** Writes float32 gains in dB; the file appears under its name only once complete. */
+export async function writeEnvelope(file: string, gainsDb: Float32Array): Promise<void> {
+  await mkdir(dirname(file), { recursive: true });
+  const part = `${file}.${process.pid}.part`;
+  try {
+    await writeFile(part, new Uint8Array(gainsDb.buffer, gainsDb.byteOffset, gainsDb.byteLength));
+    await renameReplacing(part, file);
+  } finally {
+    await rm(part, { force: true });
+  }
+}
+
 const round2 = (x: number): number => Math.round(x * 100) / 100;
 
 function extent(gainsDb: Float32Array): { minDb: number; maxDb: number } {
@@ -315,14 +327,7 @@ export async function levelTrack(
   const scanner = new BlockScanner(PCM_RATE, 2);
   await streamPcm(req.input, req.trim, 2, PCM_RATE, (planes) => scanner.push(planes));
   const { gainsDb } = levellerEnvelope(scanner.finish(), req);
-  await mkdir(dirname(file), { recursive: true });
-  const part = `${file}.${process.pid}.part`;
-  try {
-    await writeFile(part, new Uint8Array(gainsDb.buffer, gainsDb.byteOffset, gainsDb.byteLength));
-    await renameReplacing(part, file);
-  } finally {
-    await rm(part, { force: true });
-  }
+  await writeEnvelope(file, gainsDb);
   return {
     gain: new LevellerGain(gainsDb, PCM_RATE),
     result: { key, envelope: relative, ...extent(gainsDb) },

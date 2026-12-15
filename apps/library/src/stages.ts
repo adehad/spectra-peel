@@ -6,6 +6,7 @@ import { MODELS, type ModelId } from "@spectra-peel/engine";
 import {
   DENOISE_DEFAULTS,
   LEVELLER_DEFAULTS,
+  VOCAL_RIDE_DEFAULTS,
   bumpRev,
   denoiseParams,
   levellerParams,
@@ -17,6 +18,7 @@ import {
   type StageParams,
   type Stages,
   type Track,
+  type VocalRide,
 } from "./manifest";
 import { modelDirs, unavailableHint } from "./models";
 import type { OrtLoader, OrtNode } from "./ort";
@@ -50,6 +52,9 @@ export function stageNames(track: Track): string[] {
   for (const result of [r.cleanup, r.denoise]) {
     if (result !== undefined && result.file !== "") names.push(basename(result.file));
   }
+  const split = r.denoise?.split;
+  if (split !== undefined) names.push(basename(split.file), basename(split.vocals));
+  if (r.denoise?.rideEnvelope !== undefined) names.push(basename(r.denoise.rideEnvelope));
   return names;
 }
 
@@ -133,15 +138,40 @@ const isNoLimit = (value: unknown): boolean => value === null || value === "none
 function limitDb(value: unknown): number | null {
   if (isNoLimit(value)) return null;
   const n = typeof value === "string" ? Number(value) : value;
-  if (typeof n !== "number" || !Number.isFinite(n) || n <= 0 || n > LIMIT_MAX_DB) {
-    throw new Error(
-      `limitDb must be none or a number above 0 and at most ${LIMIT_MAX_DB}, got ${String(value)}`,
-    );
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0 || n > LIMIT_MAX_DB) {
+    throw new Error(`limitDb must be none or a number from 0 to ${LIMIT_MAX_DB}, got ${String(value)}`);
+  }
+  return n;
+}
+
+export const RIDE_TARGET_MAX_DB = 30;
+export const RIDE_MAX_DB = 12;
+
+function decibels(name: string, value: unknown, low: number, high: number): number {
+  const n = typeof value === "string" ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || n <= low || n > high) {
+    throw new Error(`${name} must be a number above ${low} and at most ${high}, got ${String(value)}`);
   }
   return n;
 }
 
 const denoiseOf = (p: StageParams): DenoiseParams => ({ ...DENOISE_DEFAULTS, ...p.denoise });
+const rideOf = (p: StageParams): VocalRide => denoiseOf(p).vocalRide ?? VOCAL_RIDE_DEFAULTS;
+
+/** Off, on with its current or default settings, or the fields given over those. */
+function vocalRide(p: StageParams, value: unknown): VocalRide | null {
+  if (value === null || value === "off") return null;
+  if (value === "on") return rideOf(p);
+  if (!isRecord(value))
+    throw new Error(`vocalRide must be on, off or an object, got ${JSON.stringify(value)}`);
+  const ride = { ...rideOf(p) };
+  for (const [key, v] of Object.entries(value)) {
+    if (key === "targetDb") ride.targetDb = decibels("targetDb", v, 0, RIDE_TARGET_MAX_DB);
+    else if (key === "maxDb") ride.maxDb = decibels("maxDb", v, 0, RIDE_MAX_DB);
+    else throw new Error(`vocalRide has no field ${key}`);
+  }
+  return ride;
+}
 
 type ParamSetter = (params: StageParams, value: unknown) => void;
 
@@ -157,6 +187,15 @@ const PARAMS: Partial<Record<StageName, Record<string, ParamSetter>>> = {
   denoise: {
     limitDb: (p, v) => {
       p.denoise = { ...denoiseOf(p), limitDb: limitDb(v) };
+    },
+    vocalRide: (p, v) => {
+      p.denoise = { ...denoiseOf(p), vocalRide: vocalRide(p, v) };
+    },
+    rideTargetDb: (p, v) => {
+      p.denoise = { ...denoiseOf(p), vocalRide: vocalRide(p, { targetDb: v }) };
+    },
+    rideMaxDb: (p, v) => {
+      p.denoise = { ...denoiseOf(p), vocalRide: vocalRide(p, { maxDb: v }) };
     },
   },
 };
@@ -228,9 +267,15 @@ export function formatStages(track: Track): string {
     `loudness ${on("loudness")}`,
     `leveller ${on("leveller")} (range ${l.rangeDb} dB, ${l.speed})`,
     `cleanup ${on("cleanup")} (${cleanupSummary(track)})`,
-    `denoise ${on("denoise")} (${d.limitDb === null ? "no limit" : `limit ${d.limitDb} dB`})`,
+    `denoise ${on("denoise")} (${denoiseSummary(d)})`,
     `singerSplit ${on("singerSplit")}`,
   ].join(", ");
+}
+
+function denoiseSummary(d: DenoiseParams): string {
+  const filter = d.limitDb === null ? "no limit" : d.limitDb === 0 ? "filter off" : `limit ${d.limitDb} dB`;
+  const ride = d.vocalRide;
+  return ride === null ? filter : `${filter}, voice forward to ${ride.targetDb} dB, up to +${ride.maxDb} dB`;
 }
 
 /** What the cleanup stage would do for this track, from its stored detection. */
@@ -297,14 +342,11 @@ export interface ChainContext {
   signal?: AbortSignal;
 }
 
+/** The models a stage key names, by hash. */
+export const modelHashes = (models: readonly ModelId[]): string[] => models.map((id) => MODELS[id].sha256);
+
 const keyFor = (stage: AudioStage, track: Track, prevKey: string): string =>
-  stageKey(
-    stage.name,
-    stage.version,
-    prevKey,
-    stage.params(track),
-    stage.models.map((id) => MODELS[id].sha256),
-  );
+  stageKey(stage.name, stage.version, prevKey, stage.params(track), modelHashes(stage.models));
 
 const failedUnder = (track: Track, stage: AudioStage, key: string): string | undefined => {
   const prior = track.stageResults?.[stage.name];

@@ -1,6 +1,6 @@
 import { DEMUCS, concatFloat32 } from "@spectra-peel/engine";
 import { describe, expect, it } from "vitest";
-import { VocalRemix, type VocalFilter } from "./vocal-remix";
+import { VocalRemix, type Remixed, type VocalFilter } from "./vocal-remix";
 
 /** Scales by `gain` and holds back `delay` samples until `finish`, as a model with lookahead does. */
 class LateGain implements VocalFilter {
@@ -67,12 +67,16 @@ function differences(a: Float32Array, b: Float32Array): string[] {
 async function run(
   remix: VocalRemix,
   blocks: readonly [Float32Array[], Float32Array[][]][],
-): Promise<Float32Array[]> {
-  const parts: Float32Array[][] = [[], []];
-  const keep = (planes: Float32Array[]): void => planes.forEach((p, c) => parts[c]?.push(p));
+): Promise<Remixed> {
+  const mix: Float32Array[][] = [[], []];
+  const vocals: Float32Array[][] = [[], []];
+  const keep = (out: Remixed): void => {
+    out.mix.forEach((p, c) => mix[c]?.push(p));
+    out.vocals.forEach((p, c) => vocals[c]?.push(p));
+  };
   for (const [original, stemBlock] of blocks) keep(await remix.push(original, stemBlock));
   keep(await remix.finish());
-  return parts.map((p) => concatFloat32(p));
+  return { mix: mix.map((p) => concatFloat32(p)), vocals: vocals.map((p) => concatFloat32(p)) };
 }
 
 describe("VocalRemix", () => {
@@ -85,7 +89,7 @@ describe("VocalRemix", () => {
       const original = noise(to);
       const all = stems(from);
       const remix = new VocalRemix([new LateGain(1, 700), new LateGain(1, 700)], null, from, to);
-      const out = await run(remix, [
+      const { mix: out } = await run(remix, [
         [cut(original, 0, 5000), slice(all, 0, 1000)],
         [cut(original, 5000, 5001), slice(all, 1000, 30_000)],
         [cut(original, 5001, to), slice(all, 30_000, from)],
@@ -99,7 +103,7 @@ describe("VocalRemix", () => {
     { limitDb: 12, strength: 1 - 10 ** (-12 / 20) },
     { limitDb: null, strength: 1 },
   ])(
-    "subtracts what the filter removed from the vocals at limit $limitDb, sample for sample",
+    "subtracts what the filter removed from the vocals at limit $limitDb, from the track and the vocal stem alike",
     async ({ limitDb, strength }) => {
       const n = 3000;
       const original = noise(n);
@@ -117,12 +121,17 @@ describe("VocalRemix", () => {
         [cut(original, 2500, n), slice(all, 1001, n)],
       ]);
       for (let c = 0; c < 2; c++) {
-        expect(out[c]?.length).toBe(n);
+        expect(out.mix[c]?.length).toBe(n);
+        expect(out.vocals[c]?.length).toBe(n);
         let worst = 0;
         for (let i = 0; i < n; i++) {
           const dry = all[VOCALS]?.[c]?.[i] ?? 0;
-          const want = (original[c]?.[i] ?? 0) - (dry - gain * dry) * strength;
-          worst = Math.max(worst, Math.abs((out[c]?.[i] ?? 0) - want));
+          const removed = (dry - gain * dry) * strength;
+          worst = Math.max(
+            worst,
+            Math.abs((out.mix[c]?.[i] ?? 0) - ((original[c]?.[i] ?? 0) - removed)),
+            Math.abs((out.vocals[c]?.[i] ?? 0) - (dry - removed)),
+          );
         }
         expect(worst).toBeLessThan(1e-6);
       }
@@ -136,7 +145,7 @@ describe("VocalRemix", () => {
     );
     const original = tone(48_000, 48_000);
     const remix = new VocalRemix([new LateGain(0, 4800), new LateGain(0, 4800)], null, 44_100, 48_000);
-    const out = await run(remix, [
+    const { mix: out } = await run(remix, [
       [cut(original, 0, 30_000), slice(vocalsOnly, 0, 20_000)],
       [cut(original, 30_000, 48_000), slice(vocalsOnly, 20_000, 44_100)],
     ]);

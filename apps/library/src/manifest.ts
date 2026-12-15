@@ -58,9 +58,18 @@ export interface LevellerParams {
   speed: LevellerSpeed;
 }
 
+export interface VocalRide {
+  /** The vocal stem's K-weighted loudness over the accompaniment's that the ride lifts it towards, in dB. */
+  targetDb: number;
+  /** The largest lift, in dB. */
+  maxDb: number;
+}
+
 export interface DenoiseParams {
-  /** Attenuation limit in dB; null is unlimited. */
+  /** Attenuation limit in dB; null is unlimited and 0 leaves the vocal stem unfiltered. */
   limitDb: number | null;
+  /** Lifts the vocal stem where the accompaniment covers it; null is off. */
+  vocalRide: VocalRide | null;
 }
 
 export interface SingerSplitParams {
@@ -73,7 +82,8 @@ export interface SingerSplitParams {
 /** User-owned. A missing entry means that stage's defaults. */
 export interface StageParams {
   leveller?: LevellerParams;
-  denoise?: DenoiseParams;
+  /** Partial: stored before the vocal ride, a track has no `vocalRide`. */
+  denoise?: Partial<DenoiseParams>;
   singerSplit?: SingerSplitParams;
 }
 
@@ -83,7 +93,9 @@ export function levellerParams(track: Track): LevellerParams {
   return { ...LEVELLER_DEFAULTS, ...track.stageParams?.leveller };
 }
 
-export const DENOISE_DEFAULTS: DenoiseParams = { limitDb: 12 };
+export const DENOISE_DEFAULTS: DenoiseParams = { limitDb: 12, vocalRide: null };
+
+export const VOCAL_RIDE_DEFAULTS: VocalRide = { targetDb: 9, maxDb: 6 };
 
 export function denoiseParams(track: Track): DenoiseParams {
   return { ...DENOISE_DEFAULTS, ...track.stageParams?.denoise };
@@ -109,10 +121,21 @@ export interface StageResult {
   error?: string;
 }
 
+/** With the vocal ride on, `file` is the ride's output. */
+export interface DenoiseResult extends StageResult {
+  /**
+   * The split's output and its current vocal stem, under the key the stage has with the ride off. Kept so a
+   * change to the ride reruns only the ride.
+   */
+  split?: { key: string; file: string; vocals: string };
+  /** Relative to the output root: float32 ride gains in dB, one per 100 ms on the input timeline. */
+  rideEnvelope?: string;
+}
+
 export interface StageResults {
   leveller?: LevellerResult;
   cleanup?: StageResult;
-  denoise?: StageResult;
+  denoise?: DenoiseResult;
 }
 
 export const MAQAM_FAMILIES = [

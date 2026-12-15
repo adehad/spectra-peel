@@ -47,6 +47,7 @@ export { crossfadeWeight, layerExtent, paddedRange, type SampleRange } from "./r
 export { Sha256 } from "./sha256";
 export { AUDIOSEP, DEMUCS, SeparationStream, type SeparationModel, type SeparationState } from "./separate";
 export {
+  Biquad,
   LoudnessMeter,
   TruePeakDetector,
   kWeighting,

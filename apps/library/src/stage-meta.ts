@@ -51,13 +51,24 @@ export const DENOISE_OPTIONS: StageOptions = {
       key: "limitDb",
       label: "Strength",
       choices: [
+        { value: 0, label: "Off, split only" },
         { value: 6, label: "Light, 6 dB" },
         { value: 12, label: "Clear, 12 dB" },
         { value: null, label: "Unlimited" },
       ],
     },
+    {
+      key: "vocalRide",
+      label: "Voice forward",
+      field: "maxDb",
+      choices: [
+        { value: null, label: "Off" },
+        { value: 3, label: "Auto, up to +3 dB" },
+        { value: 6, label: "Auto, up to +6 dB" },
+      ],
+    },
   ],
-  defaults: { limitDb: DENOISE_DEFAULTS.limitDb },
+  defaults: { limitDb: DENOISE_DEFAULTS.limitDb, vocalRide: null },
   warning: DENOISE_WARNING,
 };
 

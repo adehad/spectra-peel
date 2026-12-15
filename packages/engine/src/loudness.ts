@@ -7,8 +7,8 @@ import { besselI0 } from "./resample";
  * audio duplicated to stereo.
  */
 
-/** RBJ biquad with a0 normalised to 1. */
-class Biquad {
+/** A direct-form biquad section with a0 normalised to 1. */
+export class Biquad {
   private x1 = 0;
   private x2 = 0;
   private y1 = 0;

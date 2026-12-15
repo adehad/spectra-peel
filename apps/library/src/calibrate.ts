@@ -7,9 +7,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { analyseInput } from "./analyse";
-import { ENCODE_HEADROOM_DB, LOUDNESS_TARGET, TRUE_PEAK_CEILING, inputPath, templatesDir } from "./build";
+import { inputPath, templatesDir } from "./build";
 import { detectTrim, loadTemplates } from "./chime";
 import { probe, type Trim } from "./ffmpeg";
+import { ENCODE_HEADROOM_DB, LOUDNESS_TARGET, TRUE_PEAK_CEILING } from "./targets";
 import {
   CANDIDATE_THRESHOLD,
   MIN_OVERLAP,

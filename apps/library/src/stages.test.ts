@@ -178,14 +178,40 @@ describe("cleanup settings", () => {
 });
 
 describe("denoise settings", () => {
-  it("turns denoise on with a limit, or none", () => {
+  it("turns denoise on with a limit, or none, or with the filter off", () => {
     const t = track("dn");
     applyStageSettings(t, ["denoise=on", "limitDb=6"]);
-    expect(t.stageParams).toEqual({ denoise: { limitDb: 6 } });
+    expect(t.stageParams).toEqual({ denoise: { limitDb: 6, vocalRide: null } });
     applyStageSettings(t, ["denoise=on", "limitDb=none"]);
-    expect(t.stageParams).toEqual({ denoise: { limitDb: null } });
+    expect(t.stageParams).toEqual({ denoise: { limitDb: null, vocalRide: null } });
     expect(formatStages(t)).toContain("denoise on (no limit)");
-    expect(parseStageParams({ denoise: { limitDb: null } })).toEqual({ denoise: { limitDb: null } });
+    expect(parseStageParams({ denoise: { limitDb: null } })).toEqual({
+      denoise: { limitDb: null, vocalRide: null },
+    });
+    applyStageSettings(t, ["denoise=on", "limitDb=0"]);
+    expect(formatStages(t)).toContain("denoise on (filter off)");
     expect(() => applyStageSettings(t, ["denoise=on", "limitDb=-3"])).toThrow("limitDb");
+  });
+
+  it("turns the vocal ride on at its defaults, sets its target and cap, and turns it off", () => {
+    const t = track("ride");
+    applyStageSettings(t, ["denoise=on", "vocalRide=on"]);
+    expect(t.stageParams?.denoise?.vocalRide).toEqual({ targetDb: 9, maxDb: 6 });
+    applyStageSettings(t, ["denoise=on", "rideMaxDb=3", "rideTargetDb=7"]);
+    expect(t.stageParams?.denoise?.vocalRide).toEqual({ targetDb: 7, maxDb: 3 });
+    expect(formatStages(t)).toContain("denoise on (limit 12 dB, voice forward to 7 dB, up to +3 dB)");
+    applyStageSettings(t, ["denoise=on", "vocalRide=on"]);
+    expect(t.stageParams?.denoise?.vocalRide).toEqual({ targetDb: 7, maxDb: 3 });
+    applyStageSettings(t, ["denoise=on", "vocalRide=off"]);
+    expect(t.stageParams?.denoise?.vocalRide).toBeNull();
+    for (const bad of ["rideMaxDb=0", "rideMaxDb=13", "rideTargetDb=x", "vocalRide=loud"])
+      expect(() => applyStageSettings(t, ["denoise=on", bad])).toThrow(/maxDb|targetDb|vocalRide/);
+  });
+
+  it("fills a vocal ride from JSON over its defaults", () => {
+    expect(parseStageParams({ denoise: { limitDb: 12, vocalRide: { maxDb: 3 } } })).toEqual({
+      denoise: { limitDb: 12, vocalRide: { targetDb: 9, maxDb: 3 } },
+    });
+    expect(() => parseStageParams({ denoise: { vocalRide: { gainDb: 3 } } })).toThrow("no field gainDb");
   });
 });

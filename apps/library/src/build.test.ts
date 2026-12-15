@@ -6,7 +6,6 @@ import { MODELS } from "@spectra-peel/engine";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { FFMPEG } from "./bins";
 import {
-  LOUDNESS_TARGET,
   analyseTrack,
   MAX_LIMIT_DB,
   buildKeyFor,
@@ -38,6 +37,7 @@ import { LEVELLER_VERSION, LevellerGain } from "./leveller";
 import { DEFAULT_STAGES, LEVELLER_DEFAULTS, newManifest, type Manifest, type Track } from "./manifest";
 import { modelDirs } from "./models";
 import { initialTrack } from "./scan";
+import { LOUDNESS_TARGET } from "./targets";
 import { pruneStages } from "./stages";
 import { halvingStage } from "./testing/stages";
 import { removeTemp } from "./testing/temp";

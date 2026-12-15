@@ -46,12 +46,9 @@ import {
   type StageStep,
 } from "./stages";
 import { TAPE_FLAGS } from "./tape";
+import { ENCODE_HEADROOM_DB, LOUDNESS_TARGET, TRUE_PEAK_CEILING } from "./targets";
 import { writeTags } from "./tagger";
 
-export const LOUDNESS_TARGET = -16;
-export const TRUE_PEAK_CEILING = -1;
-/** Opus decoding overshoots true peak by up to ~1 dB. */
-export const ENCODE_HEADROOM_DB = 1;
 export const MAX_LIMIT_DB = 6;
 const LIMITER_MARGIN_DB = 0.5;
 const R128_REFERENCE = -23;

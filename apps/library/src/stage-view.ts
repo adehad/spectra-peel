@@ -10,6 +10,11 @@ export interface ParamChoice {
 export interface StageParamMeta {
   key: string;
   label: string;
+  /**
+   * Set when the stored value under `key` is an object, or null for off: a choice sets this field of it, and a
+   * null choice turns it off. Its other fields are kept, and the server fills any it lacks.
+   */
+  field?: string;
   choices: ParamChoice[];
 }
 
@@ -101,9 +106,20 @@ function stageParamsOf(track: Track, id: keyof Stages): Record<string, unknown> 
   return id === "leveller" || id === "denoise" || id === "singerSplit" ? { ...params?.[id] } : {};
 }
 
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+/** What the parameter's `<select>` shows: the stored value, or its `field` when it has one. */
+function shownValue(track: Track, stage: keyof Stages, options: StageOptions, key: string): unknown {
+  const value = stageParamsOf(track, stage)[key] ?? options.defaults[key] ?? null;
+  const field = options.params.find((p) => p.key === key)?.field;
+  if (field === undefined) return value;
+  return isObject(value) ? (value[field] ?? null) : null;
+}
+
 /** The choice's value as text, as the panel's `<select>` holds it. */
 export function paramValue(track: Track, stage: keyof Stages, options: StageOptions, key: string): string {
-  const value = stageParamsOf(track, stage)[key] ?? options.defaults[key] ?? null;
+  const value = shownValue(track, stage, options, key);
   return typeof value === "string" ? value : JSON.stringify(value);
 }
 
@@ -118,7 +134,7 @@ export function paramChoices(
   key: string,
 ): ParamChoice[] {
   const choices = options.params.find((p) => p.key === key)?.choices ?? [];
-  const stored = stageParamsOf(track, stage)[key];
+  const stored = shownValue(track, stage, options, key);
   if ((typeof stored !== "string" && typeof stored !== "number") || choices.some((c) => c.value === stored)) {
     return choices;
   }
@@ -135,12 +151,17 @@ export function stageParamPatch(
   key: string,
   raw: string,
 ): Record<string, unknown> {
-  const choice = options.params.find((p) => p.key === key)?.choices.find((c) => String(c.value) === raw);
+  const meta = options.params.find((p) => p.key === key);
+  const choice = meta?.choices.find((c) => String(c.value) === raw);
   if (choice === undefined) throw new Error(`${stage} has no ${key} choice ${raw}`);
-  return {
-    ...track.stageParams,
-    [stage]: { ...options.defaults, ...stageParamsOf(track, stage), [key]: choice.value },
-  };
+  const stored = stageParamsOf(track, stage);
+  const field = meta?.field;
+  const current = stored[key];
+  const value =
+    field === undefined || choice.value === null
+      ? choice.value
+      : { ...(isObject(current) ? current : {}), [field]: choice.value };
+  return { ...track.stageParams, [stage]: { ...options.defaults, ...stored, [key]: value } };
 }
 
 /** Stages that turn the input into a new audio file, in build order. */
