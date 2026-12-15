@@ -105,6 +105,33 @@ test("suggests cleanup where the analysis found damage, then applies its steps o
   await expect(page.getByTestId("stage-state-cleanup")).toContainText("done in", { timeout: 60_000 });
 });
 
+test("shows an EQ set from the CLI and applies it where the analysis found nothing", async ({ page }) => {
+  test.setTimeout(120_000);
+  await changeTrack(library().ids.clicky, (track) => {
+    if (track.detection !== undefined) track.detection.plan = { declip: false, monoFold: false, notchHz: [] };
+    track.stages.cleanup = true;
+    track.stageParams = {
+      cleanup: {
+        eq: [
+          { hz: 3700, q: 2, gainDb: -3.5 },
+          { hz: 155, q: 4, gainDb: -3 },
+        ],
+      },
+    };
+  });
+  await openTrack(page, "Clicky");
+  await expect(page.getByTestId("cleanup-steps")).toHaveText("The analysis found nothing to clean.");
+  await expect(page.getByTestId("cleanup-eq")).toHaveText(
+    "EQ (set from the CLI): 3700 Hz Q 2 -3.5 dB, 155 Hz Q 4 -3 dB.",
+  );
+  const run = await page.request.post("/api/stages/run", { data: { ids: [library().ids.clicky] } });
+  expect(run.status()).toBe(202);
+  await expect(page.getByTestId("stage-state-cleanup")).toContainText("done in", { timeout: 60_000 });
+  const body: unknown = await (await page.request.get(`/api/tracks/${library().ids.clicky}`)).json();
+  if (!isTrackDetail(body)) throw new Error("unexpected track response");
+  expect(body.track.stageResults?.cleanup?.file).toMatch(/^stages\/.+\.flac$/);
+});
+
 test("shows a range set from the CLI that is not one of the choices", async ({ page, request }) => {
   const id = library().ids.clicky;
   const body: unknown = await (await request.get(`/api/tracks/${id}`)).json();

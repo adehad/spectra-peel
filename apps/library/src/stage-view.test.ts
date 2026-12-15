@@ -21,6 +21,7 @@ import {
   paramValue,
   stageParamPatch,
   cleanupFindings,
+  eqText,
   stageState,
 } from "./stage-view";
 import { ORT_MISSING_HINT } from "./stages";
@@ -80,6 +81,17 @@ describe("cleanup findings", () => {
     expect(cleanupFindings(t)).toEqual(["hard clipping (declip)", "tape hiss", "mains hum", "mono source"]);
     t.detection.plan = { declip: false, monoFold: false, notchHz: [] };
     expect(cleanupFindings(t)).toEqual([]);
+  });
+});
+
+describe("eqText", () => {
+  it("signs a boost and keeps a cut's own sign", () => {
+    expect(
+      eqText([
+        { hz: 3700, q: 2, gainDb: -3.5 },
+        { hz: 8000, q: 0.7, gainDb: 2 },
+      ]),
+    ).toBe("3700 Hz Q 2 -3.5 dB, 8000 Hz Q 0.7 +2 dB");
   });
 });
 

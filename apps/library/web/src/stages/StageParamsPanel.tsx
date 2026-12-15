@@ -2,6 +2,7 @@ import type { Stages } from "../../../src/manifest";
 import { STAGE_ROWS } from "../../../src/server/wire";
 import {
   cleanupSteps,
+  eqText,
   isAudioStageName,
   paramChoices,
   paramValue,
@@ -57,9 +58,10 @@ export function LevellerPanel({ trackId }: TrackPanelProps) {
   return <StageParamsPanel trackId={trackId} stage="leveller" />;
 }
 
-/** The cleanup stage's state, plus the steps it takes for this track from the analysis. */
+/** The cleanup stage's state, plus the steps it takes for this track from the analysis and its EQ. */
 export function CleanupPanel({ trackId }: TrackPanelProps) {
   const plan = useLibrary((s) => s.details.get(trackId)?.detection?.plan);
+  const eq = useLibrary((s) => s.details.get(trackId)?.stageParams?.cleanup?.eq);
   const steps = plan === undefined ? undefined : cleanupSteps(plan);
   return (
     <>
@@ -67,10 +69,17 @@ export function CleanupPanel({ trackId }: TrackPanelProps) {
       <p className="stage-params" data-testid="cleanup-steps">
         {steps === undefined
           ? "Not measured yet: run analyse on this track."
-          : steps.length === 0
-            ? "The analysis found nothing to clean, so the input passes through."
-            : `Steps: ${steps.join(", ")}.`}
+          : steps.length > 0
+            ? `Steps: ${steps.join(", ")}.`
+            : eq === undefined
+              ? "The analysis found nothing to clean, so the input passes through."
+              : "The analysis found nothing to clean."}
       </p>
+      {eq !== undefined && (
+        <p className="stage-params" data-testid="cleanup-eq">
+          EQ (set from the CLI): {eqText(eq)}.
+        </p>
+      )}
     </>
   );
 }

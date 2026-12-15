@@ -79,9 +79,22 @@ export interface SingerSplitParams {
   leadGainDb: number;
 }
 
+/** A peaking (bell) filter: ffmpeg's equalizer with its width as Q. */
+export interface EqBand {
+  hz: number;
+  q: number;
+  gainDb: number;
+}
+
+export interface CleanupParams {
+  /** Set by hand, never by the detector; applied in order after the detected steps. Never empty. */
+  eq: EqBand[];
+}
+
 /** User-owned. A missing entry means that stage's defaults. */
 export interface StageParams {
   leveller?: LevellerParams;
+  cleanup?: CleanupParams;
   /** Partial: stored before the vocal ride, a track has no `vocalRide`. */
   denoise?: Partial<DenoiseParams>;
   singerSplit?: SingerSplitParams;
@@ -92,6 +105,8 @@ export const LEVELLER_DEFAULTS: LevellerParams = { rangeDb: 6, speed: "medium" }
 export function levellerParams(track: Track): LevellerParams {
   return { ...LEVELLER_DEFAULTS, ...track.stageParams?.leveller };
 }
+
+export const cleanupEq = (track: Track): EqBand[] => track.stageParams?.cleanup?.eq ?? [];
 
 export const DENOISE_DEFAULTS: DenoiseParams = { limitDb: 12, vocalRide: null };
 

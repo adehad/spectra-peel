@@ -8,10 +8,12 @@ import {
   LEVELLER_DEFAULTS,
   VOCAL_RIDE_DEFAULTS,
   bumpRev,
+  cleanupEq,
   denoiseParams,
   levellerParams,
   setFlag,
   type DenoiseParams,
+  type EqBand,
   type LevellerParams,
   type LevellerSpeed,
   type Manifest,
@@ -22,7 +24,7 @@ import {
 } from "./manifest";
 import { modelDirs, unavailableHint } from "./models";
 import type { OrtLoader, OrtNode } from "./ort";
-import { cleanupSteps, type AudioStageName } from "./stage-view";
+import { cleanupSteps, eqText, type AudioStageName } from "./stage-view";
 
 export const stagesRoot = (outDir: string): string => join(outDir, "stages");
 
@@ -173,6 +175,45 @@ function vocalRide(p: StageParams, value: unknown): VocalRide | null {
   return ride;
 }
 
+export const EQ_HZ_RANGE: readonly [number, number] = [20, 20_000];
+export const EQ_Q_MAX = 20;
+export const EQ_GAIN_RANGE_DB: readonly [number, number] = [-12, 6];
+
+function eqNumber(name: string, value: unknown, ok: (n: number) => boolean, range: string): number {
+  const n = typeof value === "string" && value.trim() !== "" ? Number(value) : value;
+  if (typeof n !== "number" || !Number.isFinite(n) || !ok(n)) {
+    throw new Error(`eq ${name} must be ${range}, got ${String(value)}`);
+  }
+  return n;
+}
+
+/** One band, as `hz:q:gainDb` from the CLI or `{ hz, q, gainDb }` from JSON. */
+function eqBand(value: unknown): EqBand {
+  const parts =
+    typeof value === "string"
+      ? value.split(":")
+      : isRecord(value) && Object.keys(value).length === 3
+        ? [value["hz"], value["q"], value["gainDb"]]
+        : [];
+  if (parts.length !== 3) throw new Error(`each eq band must be hz:q:gainDb, got ${JSON.stringify(value)}`);
+  const [hz, q, gainDb] = parts;
+  const [lowHz, highHz] = EQ_HZ_RANGE;
+  const [lowDb, highDb] = EQ_GAIN_RANGE_DB;
+  return {
+    hz: eqNumber("hz", hz, (n) => n >= lowHz && n <= highHz, `from ${lowHz} to ${highHz}`),
+    q: eqNumber("q", q, (n) => n > 0 && n <= EQ_Q_MAX, `above 0 and at most ${EQ_Q_MAX}`),
+    gainDb: eqNumber("gainDb", gainDb, (n) => n >= lowDb && n <= highDb, `from ${lowDb} to ${highDb}`),
+  };
+}
+
+/** `none` clears the list; otherwise comma-separated `hz:q:gainDb` bands, or an array of them from JSON. */
+function eqBands(value: unknown): EqBand[] {
+  if (value === null || value === "none") return [];
+  if (typeof value === "string") return value.split(",").map(eqBand);
+  if (Array.isArray(value)) return value.map(eqBand);
+  throw new Error(`eq must be none or hz:q:gainDb bands separated by commas, got ${JSON.stringify(value)}`);
+}
+
 type ParamSetter = (params: StageParams, value: unknown) => void;
 
 const PARAMS: Partial<Record<StageName, Record<string, ParamSetter>>> = {
@@ -182,6 +223,13 @@ const PARAMS: Partial<Record<StageName, Record<string, ParamSetter>>> = {
     },
     speed: (p, v) => {
       p.leveller = { ...levellerOf(p), speed: speed(v) };
+    },
+  },
+  cleanup: {
+    eq: (p, v) => {
+      const eq = eqBands(v);
+      if (eq.length === 0) delete p.cleanup;
+      else p.cleanup = { eq };
     },
   },
   denoise: {
@@ -239,6 +287,7 @@ export function applyStageSettings(track: Track, tokens: readonly string[]): boo
   }
   track.stages = stages;
   if (Object.keys(params).length > 0) track.stageParams = params;
+  else delete track.stageParams;
   if (stageSettings(track) === before) return false;
   bumpRev(track);
   return true;
@@ -278,12 +327,18 @@ function denoiseSummary(d: DenoiseParams): string {
   return ride === null ? filter : `${filter}, voice forward to ${ride.targetDb} dB, up to +${ride.maxDb} dB`;
 }
 
-/** What the cleanup stage would do for this track, from its stored detection. */
+/** What the cleanup stage would do for this track, from its stored detection and its EQ. */
 function cleanupSummary(track: Track): string {
   const plan = track.detection?.plan;
-  if (plan === undefined) return "not measured: run analyse";
-  const steps = cleanupSteps(plan);
-  return steps.length === 0 ? "nothing found to clean" : steps.join(", ");
+  const steps = plan === undefined ? [] : cleanupSteps(plan);
+  const found =
+    plan === undefined
+      ? "not measured: run analyse"
+      : steps.length === 0
+        ? "nothing found to clean"
+        : steps.join(", ");
+  const eq = cleanupEq(track);
+  return eq.length === 0 ? found : `${found}; EQ ${eqText(eq)}`;
 }
 
 /** A file on the input timeline, and the key that names its contents. */

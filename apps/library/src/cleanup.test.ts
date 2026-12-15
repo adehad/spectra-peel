@@ -6,7 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { FFMPEG } from "./bins";
 import { DECLIP_HEADROOM_DB, cleanupFilters, cleanupStage } from "./cleanup";
 import { PCM_RATE, filterToFlac, streamPcm } from "./ffmpeg";
-import { DEFAULT_STAGES, type Track } from "./manifest";
+import { DEFAULT_STAGES, type EqBand, type Track } from "./manifest";
 import type { CleanupPlan } from "./tape";
 import { lcg } from "./testing/audio";
 import { removeTemp } from "./testing/temp";
@@ -105,11 +105,12 @@ async function filtered(
   right: Float32Array,
   plan: CleanupPlan,
   inputPeakDbfs = -1,
+  eq: readonly EqBand[] = [],
 ) {
   const input = join(dir, `${name}.wav`);
   const output = join(dir, `${name}.flac`);
   writeStereo(input, left, right);
-  const filters = cleanupFilters(plan, inputPeakDbfs);
+  const filters = cleanupFilters(plan, inputPeakDbfs, eq);
   if (filters === undefined) throw new Error("the plan has no steps");
   await filterToFlac({ input, output, filters, signal: new AbortController().signal });
   return readStereo(output);
@@ -191,6 +192,36 @@ describe("cleanupFilters through ffmpeg", () => {
     expect(peakOf(level)).toBeCloseTo(1, 3);
   });
 
+  it("cuts each EQ band by its gain at its centre and leaves other frequencies", async () => {
+    const signal = add(add(hum(155), hum(3700)), hum(1000));
+    const nothing: CleanupPlan = { declip: false, monoFold: false, notchHz: [] };
+    const eq = [
+      { hz: 3700, q: 2, gainDb: -3.5 },
+      { hz: 155, q: 4, gainDb: -3 },
+    ];
+    expect(cleanupFilters(nothing, -1, eq)).toBe(
+      "equalizer=f=3700:t=q:w=2:g=-3.5,equalizer=f=155:t=q:w=4:g=-3",
+    );
+    const [out] = await filtered("eq", signal, signal, nothing, -1, eq);
+    expect(out.length).toBe(N);
+    const db = (hz: number): number => 20 * Math.log10(toneLevel(out, hz) / 0.05);
+    expect(db(3700)).toBeCloseTo(-3.5, 0);
+    expect(db(155)).toBeCloseTo(-3, 0);
+    expect(Math.abs(db(1000))).toBeLessThan(0.5);
+  });
+
+  it("puts the EQ after the detected steps, and lowers the output when a band boosts", () => {
+    const plan: CleanupPlan = { declip: false, monoFold: true, notchHz: [50] };
+    expect(cleanupFilters(plan, -1, [{ hz: 1000, q: 1, gainDb: -2 }])?.split(",")).toEqual([
+      "pan=stereo|c0=0.5*c0+0.5*c1|c1=0.5*c0+0.5*c1",
+      "bandreject=f=50:width_type=h:width=2",
+      "equalizer=f=1000:t=q:w=1:g=-2",
+    ]);
+    expect(cleanupFilters(plan, -1, [{ hz: 1000, q: 1, gainDb: 2 }])).toMatch(
+      new RegExp(`equalizer=f=1000:t=q:w=1:g=2,volume=-${DECLIP_HEADROOM_DB}dB$`),
+    );
+  });
+
   it("stops ffmpeg on abort and leaves no file", async () => {
     const input = join(dir, "abort.wav");
     writeStereo(input, clicksOverHiss(5), clicksOverHiss(6));
@@ -204,7 +235,9 @@ describe("cleanupFilters through ffmpeg", () => {
   });
 });
 
-const track = (plan: CleanupPlan | undefined): Track => ({
+const EQ = [{ hz: 3700, q: 2, gainDb: -3.5 }];
+
+const track = (plan: CleanupPlan | undefined, eq?: EqBand[]): Track => ({
   id: "cleanup1",
   raw: "Dhikr/cleanup1.wav",
   category: "Dhikr",
@@ -213,6 +246,7 @@ const track = (plan: CleanupPlan | undefined): Track => ({
   stages: { ...DEFAULT_STAGES, cleanup: true },
   rev: 0,
   flags: [],
+  ...(eq === undefined ? {} : { stageParams: { cleanup: { eq } } }),
   ...(plan === undefined
     ? {}
     : {
@@ -262,6 +296,32 @@ describe("cleanupStage", () => {
       expect(t.stageResults?.cleanup?.file).toBe("");
       expect(await cleanupStage.cached(t, "c".repeat(64), { file: input, key: "in" }, outDir)).toEqual(step);
     }
+  });
+
+  it("applies the EQ when the analysis found nothing, or has not run", async () => {
+    for (const [i, t] of [
+      track({ declip: false, monoFold: false, notchHz: [] }, EQ),
+      track(undefined, EQ),
+    ].entries()) {
+      const key = String(i).repeat(64);
+      const step = await cleanupStage.run(context(t, key));
+      expect(step.file).not.toBe(input);
+      expect(existsSync(step.file)).toBe(true);
+      expect(await cleanupStage.cached(t, key, { file: input, key: "in" }, outDir)).toEqual(step);
+    }
+  });
+
+  it("keys on the EQ only when there is one", () => {
+    const plan: CleanupPlan = { declip: false, monoFold: true, notchHz: [] };
+    expect(cleanupStage.params(track(plan))).toEqual({ plan, headroomDb: 0 });
+    expect(cleanupStage.params(track(plan, EQ))).toEqual({ plan, headroomDb: 0, eq: EQ });
+    expect(cleanupStage.params(track(undefined))).toBeNull();
+    // An unmeasured input may already peak above full scale.
+    expect(cleanupStage.params(track(undefined, EQ))).toEqual({
+      plan: { declip: false, monoFold: false, notchHz: [] },
+      headroomDb: DECLIP_HEADROOM_DB,
+      eq: EQ,
+    });
   });
 
   it("keys on the plan and the headroom, so a new detection runs it again", () => {

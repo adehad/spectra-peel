@@ -1,5 +1,5 @@
 /** The client imports this file, so it may only import types. */
-import type { Stages, Track } from "./manifest";
+import type { EqBand, Stages, Track } from "./manifest";
 import type { CleanupPlan } from "./tape";
 
 export interface ParamChoice {
@@ -88,6 +88,10 @@ export function cleanupSteps(plan: CleanupPlan): string[] {
   if (plan.denoise !== undefined) steps.push(`hiss reduced by up to ${plan.denoise.nr} dB`);
   return steps;
 }
+
+/** EQ bands in words, e.g. "3700 Hz Q 2 -3.5 dB, 155 Hz Q 4 -3 dB". */
+export const eqText = (eq: readonly EqBand[]): string =>
+  eq.map((b) => `${b.hz} Hz Q ${b.q} ${b.gainDb > 0 ? "+" : ""}${b.gainDb} dB`).join(", ");
 
 /** What the tape detector found that the cleanup stage would fix; empty when nothing or not yet measured. */
 export function cleanupFindings(track: Track): string[] {

@@ -173,7 +173,56 @@ describe("cleanup settings", () => {
     );
     t.detection.plan = { declip: false, monoFold: false, notchHz: [] };
     expect(formatStages(t)).toContain("cleanup on (nothing found to clean)");
-    expect(() => applyStageSettings(t, ["cleanup=on", "nr=12"])).toThrow("cleanup has no parameters");
+    expect(() => applyStageSettings(t, ["cleanup=on", "nr=12"])).toThrow("cleanup has no parameter nr");
+  });
+
+  it("sets an EQ list from the CLI, lists it, and clears it", () => {
+    const t = track("eq");
+    expect(applyStageSettings(t, ["cleanup=on", "eq=3700:2:-3.5,155:4:-3"])).toBe(true);
+    expect(t.stageParams).toEqual({
+      cleanup: {
+        eq: [
+          { hz: 3700, q: 2, gainDb: -3.5 },
+          { hz: 155, q: 4, gainDb: -3 },
+        ],
+      },
+    });
+    expect(formatStages(t)).toContain(
+      "cleanup on (not measured: run analyse; EQ 3700 Hz Q 2 -3.5 dB, 155 Hz Q 4 -3 dB)",
+    );
+    expect(applyStageSettings(t, ["cleanup=on", "eq=none"])).toBe(true);
+    expect(t.stageParams).toBeUndefined();
+    expect(t.rev).toBe(2);
+  });
+
+  it("rejects an EQ band out of range or malformed, without changing the track", () => {
+    const t = track("eq");
+    for (const [bad, message] of [
+      ["eq=10:2:-3", "eq hz must be from 20 to 20000"],
+      ["eq=20001:2:-3", "eq hz"],
+      ["eq=1000:0:-3", "eq q must be above 0 and at most 20"],
+      ["eq=1000:21:-3", "eq q"],
+      ["eq=1000:2:-13", "eq gainDb must be from -12 to 6"],
+      ["eq=1000:2:7", "eq gainDb"],
+      ["eq=1000:2:x", "eq gainDb"],
+      ["eq=1000:2:", "eq gainDb"],
+      ["eq=1000:2", "must be hz:q:gainDb"],
+      ["eq=1000:2:-3,", "must be hz:q:gainDb"],
+      ["eq=", "must be hz:q:gainDb"],
+    ] as const) {
+      expect(() => applyStageSettings(t, ["cleanup=on", bad])).toThrow(message);
+    }
+    expect(t.stages.cleanup).toBe(false);
+    expect(t.stageParams).toBeUndefined();
+  });
+
+  it("validates an EQ list from JSON", () => {
+    expect(parseStageParams({ cleanup: { eq: [{ hz: 155, q: 4, gainDb: -3 }] } })).toEqual({
+      cleanup: { eq: [{ hz: 155, q: 4, gainDb: -3 }] },
+    });
+    expect(parseStageParams({ cleanup: { eq: [] } })).toEqual({});
+    expect(() => parseStageParams({ cleanup: { eq: [{ hz: 155, q: 4 }] } })).toThrow("hz:q:gainDb");
+    expect(() => parseStageParams({ cleanup: { eq: 3 } })).toThrow("eq must be none");
   });
 });
 
