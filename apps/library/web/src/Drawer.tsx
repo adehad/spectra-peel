@@ -10,6 +10,7 @@ import { EventPanel } from "./EventPanel";
 import { buildFacts, rowTitle } from "./format";
 import { clamp, editsStale } from "./geometry";
 import { DroppedEdits, StaleEdits } from "./StaleEdits";
+import { RideLane } from "./stages/RideLane";
 import { StagesRow } from "./StagesRow";
 import { useLibrary } from "./store";
 import { TagFields } from "./TagFields";
@@ -106,7 +107,15 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
   const [eventId, setEventId] = useState<string | null>(null);
   const [dropped, setDropped] = useState<DroppedEdit[] | null>(null);
   const ab = useAb(track);
-  const underOverview = useCallback((source: Peaks) => <BuildStrip track={track} source={source} />, [track]);
+  const underOverview = useCallback(
+    (source: Peaks) => (
+      <>
+        <RideLane track={track} />
+        <BuildStrip track={track} source={source} />
+      </>
+    ),
+    [track],
+  );
   const stale = editsStale(track);
   if (stale && dropped !== null) setDropped(null);
   const number = row.tags.track === undefined ? "" : `${String(row.tags.track.value).padStart(2, "0")} · `;

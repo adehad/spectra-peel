@@ -4,23 +4,27 @@ import type { BuildOverlayProps } from "../extensions";
 import { useLibrary } from "../store";
 
 /**
- * Refetches when `key` (the build key the envelope shaped) changes, and again when the server comes back;
- * null while there is no envelope for that key.
+ * The gain curve served at `/api/tracks/:id/<curve>`. Refetches when `key` (whatever made the curve, such as a
+ * build key) changes, and again when the server comes back; null while there is no curve for that key.
  */
-export function useLevellerCurve(id: string, key: string | undefined): LevellerCurveData | null {
+export function useGainCurve(
+  id: string,
+  curve: "leveller" | "ride",
+  key: string | undefined,
+): LevellerCurveData | null {
   const online = useLibrary((s) => s.online);
   const [loaded, setLoaded] = useState<{ target: string; curve: LevellerCurveData } | null>(null);
-  const target = key === undefined ? undefined : `${id}|${key}`;
+  const target = key === undefined ? undefined : `${id}|${curve}|${key}`;
   useEffect(() => {
     const controller = new AbortController();
     if (target !== undefined && online) {
-      void fetch(`/api/tracks/${encodeURIComponent(id)}/leveller`, { signal: controller.signal })
+      void fetch(`/api/tracks/${encodeURIComponent(id)}/${curve}`, { signal: controller.signal })
         .then(async (r): Promise<unknown> => (r.ok ? r.json() : null))
         .then((body) => (isLevellerCurve(body) ? setLoaded({ target, curve: body }) : undefined))
         .catch(() => undefined);
     }
     return () => controller.abort();
-  }, [id, target, online]);
+  }, [id, curve, target, online]);
   return loaded !== null && loaded.target === target ? loaded.curve : null;
 }
 
@@ -57,7 +61,7 @@ export function LevellerOverlay({ trackId, geometry }: BuildOverlayProps) {
     const shaped = track?.stageResults?.leveller?.buildKey;
     return shaped !== undefined && shaped === track?.result?.key ? shaped : undefined;
   });
-  const curve = useLevellerCurve(trackId, key);
+  const curve = useGainCurve(trackId, "leveller", key);
   if (curve === null) return null;
   return (
     <figure

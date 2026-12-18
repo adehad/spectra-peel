@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { DEFAULT_STAGES, type BuildResult, type Track } from "./manifest";
 import { AUDIO_STAGES } from "./audiostages";
-import { levellerCurve, stageAudioFile } from "./stage-api";
+import { levellerCurve, rideCurve, stageAudioFile } from "./stage-api";
 import { outdatedStages, resolvedStageKey } from "./stages";
 import { removeTemp } from "./testing/temp";
 
@@ -119,5 +119,42 @@ describe("stageAudioFile", () => {
     t.stageParams = { denoise: { limitDb: 6 } };
     expect(outdatedStages(t, AUDIO_STAGES)).toEqual(["denoise"]);
     expect(stageAudioFile(t, "effective", paths)).toBe(join(paths.raw, t.raw));
+  });
+});
+
+mkdirSync(join(dir, "stages/r"), { recursive: true });
+writeFileSync(join(dir, "stages/r/ride-k.f32"), new Uint8Array(Float32Array.from([0, 2.5, 4]).buffer));
+
+function ridden(envelope = "stages/r/ride-k.f32"): Track {
+  const t = denoised("r", "stages/r/ride-k.flac");
+  const result = t.stageResults?.denoise;
+  if (result !== undefined) result.rideEnvelope = envelope;
+  return t;
+}
+
+describe("rideCurve", () => {
+  it("reads the current ride's gains on the input timeline", async () => {
+    expect(await rideCurve(ridden(), dir)).toEqual({
+      hopSec: 0.1,
+      offsetSec: 0.2,
+      gainsDb: [0, 2.5, 4],
+      minDb: 0,
+      maxDb: 4,
+    });
+  });
+
+  it("serves no curve without a ride, with denoise off, or once its settings change", async () => {
+    expect(await rideCurve(denoised("r", "stages/r/ride-k.flac"), dir)).toBeNull();
+    const off = ridden();
+    off.stages.denoise = false;
+    expect(await rideCurve(off, dir)).toBeNull();
+    const changed = ridden();
+    changed.stageParams = { denoise: { limitDb: 6 } };
+    expect(await rideCurve(changed, dir)).toBeNull();
+  });
+
+  it("serves no curve from outside the stages folder, or from a file that is gone", async () => {
+    expect(await rideCurve(ridden("stages/../outside.f32"), dir)).toBeNull();
+    expect(await rideCurve(ridden("stages/r/ride-gone.f32"), dir)).toBeNull();
   });
 });

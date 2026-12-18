@@ -1,4 +1,4 @@
-import { levellerCurve, stageAudioFile } from "../stage-api";
+import { levellerCurve, rideCurve, stageAudioFile } from "../stage-api";
 import type { Deps } from "./app";
 import { HttpError, param, readJson, sendJson } from "./http";
 import { audioType, sendFile } from "./media";
@@ -10,6 +10,12 @@ export function registerStages(deps: Deps): void {
   router.add("GET", "/api/tracks/:id/leveller", async (ctx) => {
     const curve = await levellerCurve(findTrack(deps, param(ctx, "id")), deps.paths.out);
     if (curve === null) throw new HttpError(404, { error: "no leveller curve" });
+    sendJson(ctx.res, 200, curve);
+  });
+
+  router.add("GET", "/api/tracks/:id/ride", async (ctx) => {
+    const curve = await rideCurve(findTrack(deps, param(ctx, "id")), deps.paths.out);
+    if (curve === null) throw new HttpError(404, { error: "no ride curve" });
     sendJson(ctx.res, 200, curve);
   });
 
