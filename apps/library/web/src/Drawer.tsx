@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { DroppedEdit } from "../../src/curate";
 import type { Track } from "../../src/manifest";
+import type { Peaks } from "../../src/peaks";
 import type { TrackRow } from "../../src/server/wire";
 import { AbControls } from "./AbControls";
 import { EDITOR_BACK_ID, returnToRow } from "./actions";
@@ -105,7 +106,7 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
   const [eventId, setEventId] = useState<string | null>(null);
   const [dropped, setDropped] = useState<DroppedEdit[] | null>(null);
   const ab = useAb(track);
-  const buildStrip = useMemo(() => <BuildStrip track={track} />, [track]);
+  const underOverview = useCallback((source: Peaks) => <BuildStrip track={track} source={source} />, [track]);
   const stale = editsStale(track);
   if (stale && dropped !== null) setDropped(null);
   const number = row.tags.track === undefined ? "" : `${String(row.tags.track.value).padStart(2, "0")} · `;
@@ -125,7 +126,7 @@ function EditorBody({ track, row }: { track: Track; row: TrackRow }) {
         onSelect={setEventId}
         playhead={ab.inputTime}
         onSeek={ab.seek}
-        underOverview={buildStrip}
+        underOverview={underOverview}
       >
         {(view, duration) => <TrimHandles track={track} view={view} duration={duration} />}
       </Waveform>

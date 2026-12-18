@@ -14,11 +14,19 @@
   --danger: #b42318;
   --select: #dce6f7;
   --open: #e8eefb;
-  /* Bass, mids, treble greys, treble furthest from the lane so the outline reads. */
+  /*
+   * Bass, mids, treble greys, treble furthest from the lane so the outline reads. The louder and quieter
+   * shades keep each grey's lightness. Canvases mix these, so they stay #rrggbb.
+   */
   --band-low: #b4b9c2;
   --band-mid: #7e848e;
   --band-high: #3f444d;
-  --wave-out: #6b4fa3;
+  --louder-low: #f0968c;
+  --louder-mid: #d6453a;
+  --louder-high: #8c1d15;
+  --quieter-low: #8aaef0;
+  --quieter-mid: #3c6fd1;
+  --quieter-high: #173d8a;
   --trimmed: rgba(21, 23, 28, 0.16);
   --marker: #c2410c;
   --marker-done: #50565f;
@@ -50,7 +58,12 @@
     --band-low: #565d69;
     --band-mid: #8c93a0;
     --band-high: #d2d6dd;
-    --wave-out: #b39ae8;
+    --louder-low: #8f3b36;
+    --louder-mid: #d0564a;
+    --louder-high: #ff9f94;
+    --quieter-low: #34569e;
+    --quieter-mid: #4f86e6;
+    --quieter-high: #9cc0ff;
     --trimmed: rgba(0, 0, 0, 0.45);
     --marker: #ff9a5c;
     --marker-done: #a7adb8;

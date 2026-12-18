@@ -4,7 +4,7 @@ import type { PeakEvent, Track } from "../../src/manifest";
 import { peaksForRange, type Peaks } from "../../src/peaks";
 import { PEAKS_RATE, eventStatuses, type EventStatus } from "../../src/server/wire";
 import { errorText, notify, refreshTrack, retryDownload } from "./actions";
-import { bandEdges } from "./bands";
+import { bandEdges, drawBands } from "./bands";
 import { cx, formatDb, formatTime } from "./format";
 import {
   clamp,
@@ -60,18 +60,8 @@ function drawWave(
   const columns = Math.round(timeToX(to / PEAKS_RATE, view, width)) - x0;
   if (columns > 0 && to > from) {
     const edges = bandEdges(peaksForRange(peaks, from, to, columns), peaks.typical);
-    const mid = height / 2;
-    const colours = [palette["band-low"], palette["band-mid"], palette["band-high"]];
-    for (const [band, colour] of colours.entries()) {
-      ctx.fillStyle = colour;
-      for (let c = 0; c < columns; c++) {
-        const outer = (edges[c * 3 + band] ?? 0) * mid;
-        const inner = band === 0 ? 0 : (edges[c * 3 + band - 1] ?? 0) * mid;
-        if (outer <= inner) continue;
-        ctx.fillRect(x0 + c, mid - outer, 1, outer - inner);
-        ctx.fillRect(x0 + c, mid + inner, 1, outer - inner);
-      }
-    }
+    const greys = [palette["band-low"], palette["band-mid"], palette["band-high"]];
+    drawBands(ctx, edges, x0, height / 2, (band) => greys[band] ?? palette["band-mid"]);
   }
   ctx.fillStyle = palette.trimmed;
   for (const region of greyRegions(trim, duration)) {
@@ -201,8 +191,8 @@ export interface WaveformProps {
   /** Input-timeline seconds of whatever is playing, or null. */
   playhead?: (() => number | null) | undefined;
   onSeek?: ((sec: number) => void) | undefined;
-  /** Drawn right under the overview, on the same whole-track scale. */
-  underOverview?: ReactNode;
+  /** Drawn right under the overview, on the same whole-track scale; given the overview's peaks. */
+  underOverview?: ((peaks: Peaks) => ReactNode) | undefined;
   /** Drawn inside the zoomed strip; receives its view so it can position itself. */
   children?: ((view: View, duration: number) => ReactNode) | undefined;
 }
@@ -251,7 +241,7 @@ function WaveformBody({
         onPick={recentre}
         playhead={playhead}
       />
-      {underOverview}
+      {underOverview?.(peaks)}
       <div className="zoom-tools">
         <button type="button" onClick={() => setView((v) => zoomBy(v, 0.5, duration))}>
           Zoom in
